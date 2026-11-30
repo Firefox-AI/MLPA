@@ -155,7 +155,7 @@ class AuthorizedSearchRequest(SearchRequest, AuthorizedRequestLogMixin):
 
 
 class PrivacyFilterRequest(BaseModel):
-    items: list[str]
+    items: list[str] = Field(..., min_length=1, max_length=1)
 
 
 class AuthorizedFilterRequest(PrivacyFilterRequest):

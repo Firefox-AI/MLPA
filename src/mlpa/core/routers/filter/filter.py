@@ -27,6 +27,7 @@ FILTER_SUCCESS_RESPONSE: dict[int | str, dict[str, Any]] = {
         "results": [
             {
                 "masked_text": "string",
+                "tokens": 0,
                 "spans": [
                     {
                         "category": "string",
@@ -79,16 +80,15 @@ async def privacy_filter(
                 headers=PRIVACY_FILTER_MASTER_AUTH_HEADERS,
                 json=body,
             )
-        try:
-            response.raise_for_status()
-            data = sanitize_response_body(response.json())
-        except httpx.HTTPStatusError as e:
-            raise_and_log(e, False, e.response.status_code, "Error filtering data")
+        response.raise_for_status()
+        data = sanitize_response_body(response.json())
         return {
             "results": data.get("results", []),
             "model_id": data.get("model_id"),
             "num_items": data.get("num_items", 0),
         }
+    except httpx.HTTPStatusError as e:
+        raise_and_log(e, False, e.response.status_code, "Error filtering data")
     except Exception as e:
         raise_and_log(e, False, 502, "Failed to proxy request to Privacy Filter")
     finally:
