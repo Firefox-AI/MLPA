@@ -1,5 +1,6 @@
 import json
 
+import httpx
 import pytest
 
 from mlpa.core.config import (
@@ -19,6 +20,7 @@ def test_filter_forwards_items_to_privacy_filter(
         "results": [
             {
                 "masked_text": "email me at [EMAIL]",
+                "tokens": 6,
                 "spans": [
                     {
                         "category": "email",
@@ -73,6 +75,48 @@ def test_filter_forwards_items_to_privacy_filter(
         request.headers["x-pf-api-key"]
         == PRIVACY_FILTER_MASTER_AUTH_HEADERS["x-pf-api-key"]
     )
+
+
+@pytest.mark.parametrize("upstream_status", [413, 503])
+def test_filter_preserves_upstream_error_status(
+    mocked_client_integration, httpx_mock, mocker, upstream_status
+):
+    mocker.patch.object(env, "PRIVACY_FILTER_ENABLED", True)
+    httpx_mock.add_response(
+        method="POST",
+        url=PRIVACY_FILTER_URL,
+        status_code=upstream_status,
+        json={"detail": "Privacy Filter request failed."},
+    )
+
+    response = mocked_client_integration.post(
+        "/privacy-filter/",
+        headers={"authorization": f"Bearer {TEST_FXA_TOKEN}"},
+        json={"items": ["text"]},
+    )
+
+    assert response.status_code == upstream_status
+    assert response.json() == {"error": "Error filtering data"}
+
+
+def test_filter_returns_502_when_upstream_disconnects(
+    mocked_client_integration, httpx_mock, mocker
+):
+    mocker.patch.object(env, "PRIVACY_FILTER_ENABLED", True)
+    httpx_mock.add_exception(
+        httpx.RemoteProtocolError("Server disconnected without sending a response."),
+        method="POST",
+        url=PRIVACY_FILTER_URL,
+    )
+
+    response = mocked_client_integration.post(
+        "/privacy-filter/",
+        headers={"authorization": f"Bearer {TEST_FXA_TOKEN}"},
+        json={"items": ["text"]},
+    )
+
+    assert response.status_code == 502
+    assert response.json() == {"error": "Failed to proxy request to Privacy Filter"}
 
 
 def test_filter_returns_503_when_privacy_filter_disabled(
