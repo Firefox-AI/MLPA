@@ -76,7 +76,7 @@ async def lifespan(app: FastAPI):
         await app_attest_pg.connect()
         app_attest_connected = True
 
-        if env.ENABLE_TRAFFIC_CONTRACT_ENFORCEMENT:
+        if env.ENABLE_TRAFFIC_CONTRACT_ENFORCEMENT or env.PRIVACY_FILTER_ENABLED:
             await redis_service.connect()
             redis_connected = True
 

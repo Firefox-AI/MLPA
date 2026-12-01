@@ -54,6 +54,8 @@ def mocked_client_integration(mocker, use_real_get_or_create_user):
     mocker.patch("mlpa.run.litellm_pg", mock_litellm_pg)
     mocker.patch("mlpa.core.routers.health.health.litellm_pg", mock_litellm_pg)
     mocker.patch("mlpa.core.utils.litellm_pg", mock_litellm_pg)
+    mocker.patch.object(main_app.redis_service, "connect")
+    mocker.patch.object(main_app.redis_service, "close")
 
     mocker.patch("mlpa.core.auth.fxa.client", mock_fxa_client)
 

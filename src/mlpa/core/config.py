@@ -150,9 +150,14 @@ class Env(BaseSettings):
     ALLOW_CUSTOM_VIRTUAL_KEY: bool = False
 
     # Privacy Filter
-    PRIVACY_FILTER_ENABLED: bool = False
+    PRIVACY_FILTER_ENABLED: bool = True
     PRIVACY_FILTER_MASTER_KEY: str = "sk-default"
     PRIVACY_FILTER_API_BASE: str = "http://localhost:5000"
+    PRIVACY_FILTER_RATE_LIMIT_RPM_LIMIT: int = 3
+    PRIVACY_FILTER_RATE_LIMIT_TPM_LIMIT: int = 5000
+    PRIVACY_FILTER_RATE_LIMIT_REDIS_KEY_PREFIX: str = "mlpa:privacy_filter_rate_limit"
+    PRIVACY_FILTER_RATE_LIMIT_RPM_WINDOW_SECONDS: int = 60
+    PRIVACY_FILTER_RATE_LIMIT_TPM_WINDOW_SECONDS: int = 60
 
     # Read-only admin dashboard (`/admin`) and GET /user/counts-by-service-type; not LiteLLM's master key
     MLPA_UI_ACCESS_KEY: str = "sk-ui-access-default"

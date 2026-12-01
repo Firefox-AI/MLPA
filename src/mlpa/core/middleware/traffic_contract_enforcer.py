@@ -8,14 +8,7 @@ from mlpa.core.metrics import record_availability
 from mlpa.core.prometheus_metrics import AvailabilityReason
 from mlpa.core.request_timings import measure
 from mlpa.core.services.services import redis_service
-
-
-def _rate_limit_response(retry_after_seconds: int) -> HTTPException:
-    return HTTPException(
-        status_code=429,
-        detail={"error": ERROR_CODE_TRAFFIC_CONTRACT_EXCEEDED},
-        headers={"Retry-After": str(retry_after_seconds)},
-    )
+from mlpa.core.utils import rate_limited
 
 
 def _set_traffic_contract_modes(
@@ -93,4 +86,6 @@ async def enforce_traffic_contract(
                 record_availability(
                     authorized_request, AvailabilityReason.TRAFFIC_CONTRACT_VIOLATION
                 )
-                raise _rate_limit_response(decision.retry_after_seconds)
+                raise rate_limited(
+                    ERROR_CODE_TRAFFIC_CONTRACT_EXCEEDED, decision.retry_after_seconds
+                )

@@ -544,3 +544,11 @@ def parse_firefox_major_version_from_user_agent(user_agent: str) -> str:
         logger.error(f"Failed to parse user agent: {user_agent} {e}")
         major_version = "unknown"
     return major_version
+
+
+def rate_limited(error_code: int, retry_after_seconds: int) -> HTTPException:
+    return HTTPException(
+        status_code=429,
+        detail={"error": error_code},
+        headers={"Retry-After": str(retry_after_seconds)},
+    )
