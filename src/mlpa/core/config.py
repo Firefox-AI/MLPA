@@ -150,7 +150,7 @@ class Env(BaseSettings):
     ALLOW_CUSTOM_VIRTUAL_KEY: bool = False
 
     # Privacy Filter
-    PRIVACY_FILTER_ENABLED: bool = True
+    PRIVACY_FILTER_ENABLED: bool = False
     PRIVACY_FILTER_MASTER_KEY: str = "sk-default"
     PRIVACY_FILTER_API_BASE: str = "http://localhost:5000"
     PRIVACY_FILTER_RATE_LIMIT_RPM_LIMIT: int = 3
