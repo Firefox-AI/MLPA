@@ -23,10 +23,12 @@ logged and attached to `mlpa_requests_total` as `traffic_contract_rpm_mode` and
 `allowed=False` stops the request only when `TRAFFIC_CONTRACT_429_IF_NOT_ALLOWED`
 is enabled. RPM and TPM receive independent decisions and can have different modes.
 
-The flow is **check RPM/TPM and reserve RPM → call upstream → increment TPM**.
-Both `/v1/chat/completions` and `/v1/search` reserve RPM in the same Redis operation
-that checks the limits, so concurrent requests share the same remaining capacity.
-Actual token usage is available after the upstream response.
+The flow for `/v1/chat/completions`, `/v1/search`, and `/privacy-filter` is
+**check RPM/TPM and reserve RPM → call upstream → increment TPM**.
+Chat and search reserve RPM in the same Redis operation that checks the limits.
+Privacy Filter rate limiting checks its per-user limits and reserves RPM in a separate Redis
+operation before calling upstream. All three count actual token usage after the
+upstream response when usage is reported.
 
 ## Configuration and feature mapping
 
@@ -124,8 +126,8 @@ client disconnects. Its TPM increment depends on whether usage was reported.
 [`RedisService`](../src/mlpa/core/services/redis_service.py) uses the Redis instance
 selected by `REDIS_HOST` and `REDIS_PORT`, intended to be shared with LiteLLM. The
 dedicated key prefix separates MLPA contract counters from other uses. MLPA connects
-and pings Redis during application startup only when tracking is enabled, and
-closes the connection during shutdown.
+and pings Redis during application startup when traffic contract tracking or
+Privacy Filter is enabled, and closes the connection during shutdown.
 
 There is no periodic reset job. The service computes the bucket key from epoch
 time on each check or increment:
@@ -242,13 +244,12 @@ those changes are currently applied.
 - **Update failures:** log the error; fail-closed configuration re-raises inside
   the background task. It cannot turn the already progressing response into a
   rejection. One dimension can update successfully while the other fails.
-- **Deferred accounting:** checks do not reserve capacity. Concurrent requests
-  can observe the same counters, and long streams remain uncounted until
-  finalization. This is not an atomic admission limit.
-- **Window boundaries:** checks and updates select their keys independently using
-  current time. A request checked in one minute may be counted in the next minute
-  when its background update runs. RPM and TPM also select their update buckets
-  independently.
+- **Deferred token accounting:** concurrent requests can observe the same TPM
+  count, and token usage from long streams is recorded at finalization. RPM is
+  counted before forwarding.
+- **Window boundaries:** RPM is reserved in the window used for the check. The
+  TPM increment uses the current window when usage is recorded, which can be a
+  later window for the same request.
 - **Background delivery:** counter updates are not awaited by the response or
   persisted in a durable queue. Process termination can lose pending updates.
 - **Coverage:** the basket reflects recorded chat and search updates, not all
