@@ -1,4 +1,3 @@
-import asyncio
 import time
 from typing import Any
 
@@ -36,6 +35,15 @@ end
 
 local rpm = check(KEYS[1], ARGV[1], ARGV[2], tonumber(ARGV[3]), tonumber(ARGV[4]), tonumber(ARGV[5]))
 local tpm = check(KEYS[2], ARGV[1], ARGV[2], tonumber(ARGV[6]), tonumber(ARGV[7]), tonumber(ARGV[8]))
+
+local rpm_ttl = tonumber(ARGV[9])
+local reject_over_limit = ARGV[10] == "1"
+local rpm_increment = tonumber(ARGV[5])
+if rpm_ttl and rpm_increment > 0 and (not reject_over_limit or (rpm[1] == 1 and tpm[1] == 1)) then
+    redis.call("HINCRBY", KEYS[1], ARGV[1], rpm_increment)
+    redis.call("HINCRBY", KEYS[1], ARGV[2], rpm_increment)
+    redis.call("EXPIRE", KEYS[1], rpm_ttl)
+end
 
 return {rpm, tpm}
 """
@@ -149,7 +157,11 @@ class RedisService:
         rpm_window_seconds: int = 60,
         tpm_window_seconds: int = 60,
         now: int | None = None,
+        rpm_ttl_seconds: int | None = None,
+        reject_over_limit: bool = True,
     ) -> tuple[TrafficContractDecision, TrafficContractDecision]:
+        """Check both limits and reserve RPM in the same operation when a TTL is supplied."""
+        now = int(time.time()) if now is None else now
         rpm_key = self.traffic_contract_key(
             key_prefix=key_prefix,
             key_type=TrafficContractKeyType.RPM,
@@ -184,6 +196,8 @@ class RedisService:
             tpm_limit,
             tpm_basket_limit,
             tpm_increment_amount,
+            "" if rpm_ttl_seconds is None else rpm_ttl_seconds,
+            int(reject_over_limit),
         )
 
         return (
@@ -258,27 +272,16 @@ class RedisService:
         )
 
     async def update_contracts(self, *, service_type: str, usage: dict | None):
-        if not env.ENABLE_TRAFFIC_CONTRACT_ENFORCEMENT:
+        if not env.ENABLE_TRAFFIC_CONTRACT_ENFORCEMENT or not usage:
             return
 
         try:
-            updates = [
-                self.inc_traffic_contract(
-                    key_type=TrafficContractKeyType.RPM,
+            if total_tokens := usage.get("total_tokens"):
+                await self.inc_traffic_contract(
+                    key_type=TrafficContractKeyType.TPM,
                     service_type=service_type,
-                    increment_amount=1,
+                    increment_amount=total_tokens,
                 )
-            ]
-            if usage and usage.get("total_tokens"):
-                updates.append(
-                    self.inc_traffic_contract(
-                        key_type=TrafficContractKeyType.TPM,
-                        service_type=service_type,
-                        increment_amount=usage["total_tokens"],
-                    )
-                )
-
-            await asyncio.gather(*updates)
         except Exception as e:
             logger.error(f"Error updating traffic contracts for {service_type}: {e}")
             if not env.TRAFFIC_CONTRACT_FAIL_OPEN_ON_REDIS_ERROR:

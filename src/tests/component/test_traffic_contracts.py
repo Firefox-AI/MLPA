@@ -22,7 +22,7 @@ def test_traffic_contract_denial_records_availability_once(
 ):
     mocker.patch.object(env, "ENABLE_TRAFFIC_CONTRACT_ENFORCEMENT", True)
     mocker.patch.object(env, "TRAFFIC_CONTRACT_429_IF_NOT_ALLOWED", hard_deny)
-    mocker.patch.object(
+    check = mocker.patch.object(
         traffic_contract_enforcer.redis_service,
         "check_feature_traffic_contracts",
         mocker.AsyncMock(
@@ -98,6 +98,13 @@ def test_traffic_contract_denial_records_availability_once(
         },
         json=body,
     )
+    check.assert_awaited_once()
+    assert check.await_args.kwargs["rpm_increment_amount"] == 1
+    assert (
+        check.await_args.kwargs["rpm_ttl_seconds"]
+        == env.TRAFFIC_CONTRACT_COUNTER_TTL_SECONDS
+    )
+    assert check.await_args.kwargs["reject_over_limit"] is hard_deny
     if hard_deny:
         assert response.status_code == 429
         assert response.json() == {"error": 13}
@@ -131,3 +138,31 @@ def test_traffic_contract_denial_records_availability_once(
         "chat_availability" if endpoint == "search" else "search_availability"
     )
     assert not metrics_spy.samples(other_metric)
+
+
+def test_blocked_user_does_not_consume_traffic_contract_rpm(
+    mocked_client_integration, mocker, httpx_mock
+):
+    mocker.patch.object(env, "ENABLE_TRAFFIC_CONTRACT_ENFORCEMENT", True)
+    mocker.patch(
+        "mlpa.run.get_or_create_user_for_inference",
+        new_callable=mocker.AsyncMock,
+        return_value=({"blocked": True}, False),
+    )
+    check = mocker.patch.object(
+        traffic_contract_enforcer.redis_service, "check_feature_traffic_contracts"
+    )
+
+    response = mocked_client_integration.post(
+        "/v1/chat/completions",
+        headers={
+            "authorization": f"Bearer {TEST_FXA_TOKEN}",
+            "service-type": "ai",
+            "purpose": "chat",
+        },
+        json=SAMPLE_CHAT_REQUEST.model_dump(exclude_unset=True),
+    )
+
+    assert response.status_code == 403
+    check.assert_not_awaited()
+    assert not httpx_mock.get_requests()

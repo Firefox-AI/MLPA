@@ -183,7 +183,6 @@ async def chat_completion(
         service_type=authorized_chat_request.service_type,
         model=authorized_chat_request.model,
     )
-    await enforce_traffic_contract(request, authorized_chat_request)
     user_id = authorized_chat_request.user
     if not user_id:
         record_chat_availability(
@@ -200,6 +199,7 @@ async def chat_completion(
         record_chat_availability(authorized_chat_request, AvailabilityReason.BLOCKED)
         raise HTTPException(status_code=403, detail={"error": "User is blocked."})
 
+    await enforce_traffic_contract(request, authorized_chat_request)
     if authorized_chat_request.stream:
         return StreamingResponse(
             stream_completion(request, authorized_chat_request),
@@ -236,7 +236,6 @@ async def search(
             status_code=400,
             detail=f"service-type header must be one of {env.forced_model_service_type_pairs.get(SEARCH_MODEL)}",
         )
-    await enforce_traffic_contract(request, authorized_search_request)
     user_id = authorized_search_request.user
     if not user_id:
         record_search_availability(
@@ -255,6 +254,7 @@ async def search(
         )
         raise HTTPException(status_code=403, detail={"error": "User is blocked."})
 
+    await enforce_traffic_contract(request, authorized_search_request)
     return await get_search(request, authorized_search_request)
 
 

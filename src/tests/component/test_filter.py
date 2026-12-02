@@ -1,9 +1,11 @@
+import asyncio
 import json
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 import pytest
 
-from mlpa.core.classes import TrafficContractDecision
+from mlpa.core.classes import TrafficContractCounters, TrafficContractDecision
 from mlpa.core.config import (
     ERROR_CODE_RATE_LIMIT_EXCEEDED,
     PRIVACY_FILTER_MASTER_AUTH_HEADERS,
@@ -104,7 +106,7 @@ def test_filter_preserves_upstream_error_status(
 
 
 @pytest.mark.parametrize("upstream_status", [200, 503])
-def test_filter_charges_rpm_after_forwarding_and_blocks_next_request(
+def test_filter_charges_rpm_before_forwarding_and_blocks_next_request(
     mocked_client_integration, httpx_mock, mocker, upstream_status
 ):
     mocker.patch.object(env, "PRIVACY_FILTER_ENABLED", True)
@@ -131,10 +133,11 @@ def test_filter_charges_rpm_after_forwarding_and_blocks_next_request(
     increment = mocker.patch.object(
         redis_service,
         "increment_feature_traffic_contract",
+        return_value=TrafficContractCounters(1, 1),
     )
 
     def upstream_response(_request):
-        increment.assert_not_awaited()
+        increment.assert_awaited_once()
         return httpx.Response(upstream_status, json={})
 
     httpx_mock.add_callback(upstream_response, method="POST", url=PRIVACY_FILTER_URL)
@@ -158,8 +161,62 @@ def test_filter_charges_rpm_after_forwarding_and_blocks_next_request(
         feature=first_check["feature"],
         increment_amount=first_check["rpm_increment_amount"],
         window_seconds=first_check["rpm_window_seconds"],
-        ttl_seconds=first_check["rpm_window_seconds"],
+        now=first_check["now"],
     )
+
+
+def test_filter_limits_ten_concurrent_requests_from_one_user(
+    mocked_client_integration, httpx_mock, mocker
+):
+    mocker.patch.object(env, "PRIVACY_FILTER_ENABLED", True)
+    mocker.patch.object(env, "PRIVACY_FILTER_RATE_LIMIT_RPM_LIMIT", 3)
+    allowed = TrafficContractDecision(True, 1, 1, 25)
+    all_checked = asyncio.Event()
+    checks = 0
+    count = 0
+
+    async def check(**_kwargs):
+        nonlocal checks
+        checks += 1
+        if checks == 10:
+            all_checked.set()
+        await asyncio.wait_for(all_checked.wait(), timeout=5)
+        return allowed, allowed
+
+    async def increment(**_kwargs):
+        nonlocal count
+        count += 1
+        return TrafficContractCounters(count, count)
+
+    mocker.patch.object(
+        redis_service, "check_feature_traffic_contracts", side_effect=check
+    )
+    mocker.patch.object(
+        redis_service, "increment_feature_traffic_contract", side_effect=increment
+    )
+    httpx_mock.add_response(
+        method="POST", url=PRIVACY_FILTER_URL, json={}, is_reusable=True
+    )
+
+    def submit():
+        return mocked_client_integration.post(
+            "/privacy-filter",
+            headers={"authorization": f"Bearer {TEST_FXA_TOKEN}"},
+            json={"items": ["text"]},
+        )
+
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        futures = [pool.submit(submit) for _ in range(10)]
+        responses = [future.result() for future in futures]
+
+    assert (
+        sorted(response.status_code for response in responses) == [200] * 3 + [429] * 7
+    )
+    assert len(httpx_mock.get_requests()) == 3
+    for response in responses:
+        if response.status_code == 429:
+            assert response.json() == {"error": ERROR_CODE_RATE_LIMIT_EXCEEDED}
+            assert response.headers["Retry-After"] == "25"
 
 
 def test_filter_charges_reported_tokens_and_blocks_above_tpm_limit(
@@ -233,13 +290,15 @@ def test_filter_charges_reported_tokens_and_blocks_above_tpm_limit(
         5,
         0,
         0,
+        "",
+        1,
     )
     assert rpm_write.args[1:] == (
         1,
         f"{user_key_prefix}:rpm:120",
         "privacy_filter",
         "__basket__",
-        60,
+        120,
         1,
     )
     assert tpm_write.args[1:] == (
@@ -247,7 +306,7 @@ def test_filter_charges_reported_tokens_and_blocks_above_tpm_limit(
         f"{user_key_prefix}:tpm:120",
         "privacy_filter",
         "__basket__",
-        30,
+        120,
         tokens,
     )
     assert second_check.args == first_check.args
