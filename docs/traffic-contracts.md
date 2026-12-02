@@ -23,9 +23,10 @@ logged and attached to `mlpa_requests_total` as `traffic_contract_rpm_mode` and
 `allowed=False` stops the request only when `TRAFFIC_CONTRACT_429_IF_NOT_ALLOWED`
 is enabled. RPM and TPM receive independent decisions and can have different modes.
 
-The flow is **check RPM/TPM → call upstream → increment RPM/TPM**. Checking and
-incrementing are separate because actual token usage is only available after the
-upstream response. Both `/v1/chat/completions` and `/v1/search` implement the full flow.
+The flow is **check RPM/TPM and reserve RPM → call upstream → increment TPM**.
+Both `/v1/chat/completions` and `/v1/search` reserve RPM in the same Redis operation
+that checks the limits, so concurrent requests share the same remaining capacity.
+Actual token usage is available after the upstream response.
 
 ## Configuration and feature mapping
 
@@ -69,9 +70,8 @@ window; they are not automatically rescaled to a minute.
 
 [`enforce_traffic_contract()`](../src/mlpa/core/middleware/traffic_contract_enforcer.py)
 lives in the middleware package, but it is called explicitly by the chat and
-search route handlers in [`run.py`](../src/mlpa/run.py). It runs after FastAPI has
-resolved `authorize_chat_request` or `authorize_search_request` and before user
-resolution and the upstream call.
+search route handlers in [`run.py`](../src/mlpa/run.py). It runs after authorization
+and the blocked-user check, before the upstream call.
 
 Using a route-level check lets it reuse validated service-type and authorization
 information instead of duplicating that logic in HTTP middleware. Requests that
@@ -87,14 +87,17 @@ Otherwise, `check_feature_traffic_contracts()` runs one Lua script against the R
 and TPM keys. For each dimension it:
 
 1. Reads the feature field and `__basket__` field, treating missing values as zero.
-2. Adds a proposed increment **for comparison only**: `1` for RPM, `0` for TPM.
+2. Adds the proposed increment when comparing the totals. RPM adds one request
+   and TPM uses recorded usage.
 3. Checks the basket first. If its positive limit is exceeded, returns `degraded`.
 4. Otherwise checks the feature. If its positive limit is exceeded, returns `borrowed`.
 5. Otherwise returns `normal`.
 
 The comparison is strictly `count > limit`: equality is within contract. When
 both limits for a dimension are zero, the script short-circuits to `normal` with
-zero counts rather than reading the hash.
+zero counts. The same script increments the RPM feature and basket counters for
+every admitted request, including over-limit requests in observe-only mode.
+With rejection enabled, an RPM or TPM denial leaves the counters untouched.
 
 The decision includes `feature_count`, `basket_count`, `limited_by`, `ratio_over`,
 and `retry_after_seconds`. Returned RPM counts include the proposed request;
@@ -109,17 +112,12 @@ the response uses the RPM retry time.
 Both chat completion paths in [`completions.py`](../src/mlpa/core/completions.py)
 and the search path in [`search.py`](../src/mlpa/core/search.py) schedule
 `redis_service.update_contracts()` using `asyncio.create_task()` from their
-`finally` blocks. It increments RPM by one and, if usage contains a positive
-`total_tokens`, increments TPM by that amount. It does not estimate tokens or sum
+`finally` blocks. If usage contains a positive `total_tokens`, it increments TPM
+by that amount. It does not estimate tokens or sum
 `prompt_tokens` and `completion_tokens` when `total_tokens` is absent.
 
-Updates are attempted for failures and disconnects that reach these finalization
-blocks as well as successes. An early rejection before the completion function
-is reached, such as a blocked user, does not schedule an update. Missing usage
-still permits an RPM update.
-
-The RPM and TPM increments run concurrently and are not one transaction. Each
-individual increment atomically updates its feature and basket fields using Lua.
+An admitted request consumes one RPM slot even if the upstream call fails or the
+client disconnects. Its TPM increment depends on whether usage was reported.
 
 ## Redis layout and lifecycle
 
@@ -145,10 +143,8 @@ of recorded increments across features for that dimension and bucket.
 There is no model or user component in the key: these counters are shared across
 models and users using the same Redis instance and prefix.
 
-The read-only check script does not reserve capacity, create counters, or refresh
-expiration. The increment script uses `HINCRBY` for the feature and basket, then
-`EXPIRE` to refresh the key's TTL. Non-positive increments do not change counters
-or refresh TTL.
+Each positive increment uses `HINCRBY` for the feature and basket, then `EXPIRE`
+to refresh the key's TTL.
 
 When the next 60-second window starts, operations use a new key such as
 `mlpa:traffic_contract:rpm:1789057740`. The previous key remains until its TTL
@@ -176,7 +172,7 @@ updates below occur sequentially in the same bucket. Limits are:
 All rows represent chat completion requests, including requests with the
 `memories`, `s2s`, and `s2s-android` service types.
 
-| Request | Service type | Returned tokens | RPM mode at check | TPM mode at check | Basket RPM after update | Basket TPM after update |
+| Request | Service type | Returned tokens | RPM mode at check | TPM mode at check | Basket RPM after admission | Basket TPM after response |
 | --- | --- | ---: | --- | --- | ---: | ---: |
 | 1 | `ai` | 2000 | `normal` | `normal` | 1 | 2000 |
 | 2 | `memories` | 3500 | `normal` | `normal` | 2 | 5500 |

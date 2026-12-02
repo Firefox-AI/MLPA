@@ -30,6 +30,7 @@ from mlpa.core.utils import (
     clamp_purpose,
     clamp_service_type,
     extract_exa_error_tag,
+    get_client_country,
     get_or_create_user,
 )
 
@@ -155,6 +156,17 @@ def record_search_availability(
         purpose=req.purpose,
         client_country=req.client_country,
     )
+
+
+def record_privacy_filter_availability(
+    request: Request, reason: AvailabilityReason
+) -> None:
+    outcome = availability_outcome_for(reason)
+    metrics.privacy_filter_availability.labels(outcome=outcome, reason=reason).inc()
+    metrics.privacy_filter_availability_by_country.labels(
+        outcome=outcome,
+        client_country=clamp_launch_country(get_client_country(request)),
+    ).inc()
 
 
 def record_completion_latency(

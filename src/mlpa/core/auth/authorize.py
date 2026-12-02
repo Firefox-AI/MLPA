@@ -1,7 +1,9 @@
 import hashlib
+from asyncio import CancelledError
 from typing import Annotated, Callable, TypeVar
 
 from fastapi import Header, HTTPException, Request
+from starlette.requests import ClientDisconnect
 
 from mlpa.core.auth.dev_auth import auth_with_key
 from mlpa.core.auth.fxa import fxa_auth
@@ -24,6 +26,7 @@ from mlpa.core.config import (
 )
 from mlpa.core.metrics import (
     record_chat_availability_for,
+    record_privacy_filter_availability,
     record_search_availability_for,
 )
 from mlpa.core.prometheus_metrics import AvailabilityReason
@@ -408,19 +411,42 @@ async def authorize_filter_request(
 ) -> AuthorizedFilterRequest:
     with measure("context_checks", request):
         if not env.PRIVACY_FILTER_ENABLED:
+            record_privacy_filter_availability(
+                request, AvailabilityReason.FEATURE_DISABLED
+            )
             raise HTTPException(
                 status_code=503,
                 detail={"error": "Privacy Filter is disabled."},
             )
 
         if not authorization:
+            record_privacy_filter_availability(
+                request, AvailabilityReason.AUTH_REJECTED
+            )
             raise HTTPException(status_code=401, detail="Missing authorization header")
 
     request.state.auth_type = AuthType.FXA
-    with measure("auth_check", request):
-        fxa_user_id = await fxa_auth(authorization)
-    if not fxa_user_id or fxa_user_id.get("error"):
-        raise HTTPException(status_code=401, detail=fxa_user_id["error"])
-    return AuthorizedFilterRequest(
-        user=fxa_user_id["user"], **filter_request.model_dump(exclude_unset=True)
-    )
+    try:
+        with measure("auth_check", request):
+            fxa_user_id = await fxa_auth(authorization)
+        if not fxa_user_id or fxa_user_id.get("error"):
+            raise HTTPException(status_code=401, detail=fxa_user_id["error"])
+        return AuthorizedFilterRequest(
+            user=fxa_user_id["user"], **filter_request.model_dump(exclude_unset=True)
+        )
+    except HTTPException as exc:
+        reason = (
+            AvailabilityReason.AUTH_REJECTED
+            if exc.status_code == 401
+            else AvailabilityReason.UPSTREAM_ERROR
+        )
+        record_privacy_filter_availability(request, reason)
+        raise
+    except (CancelledError, ClientDisconnect):
+        record_privacy_filter_availability(
+            request, AvailabilityReason.CLIENT_DISCONNECT
+        )
+        raise
+    except Exception:
+        record_privacy_filter_availability(request, AvailabilityReason.UPSTREAM_ERROR)
+        raise
