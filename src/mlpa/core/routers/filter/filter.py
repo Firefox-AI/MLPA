@@ -78,6 +78,7 @@ async def privacy_filter(
             status_code=400,
             detail={"error": "User not found from authorization response."},
         )
+    await enforce_privacy_filter_rate_limits(request, user_id)
 
     tokens = 0
     availability_reason = AvailabilityReason.UPSTREAM_ERROR
