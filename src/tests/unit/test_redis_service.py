@@ -1,4 +1,6 @@
-from unittest.mock import call
+import asyncio
+
+import pytest
 
 from mlpa.core.config import env
 from mlpa.core.consts import TrafficContractKeyType, TrafficContractMode
@@ -65,8 +67,10 @@ class FakeRedis:
                 tpm_feature_limit,
                 tpm_basket_limit,
                 tpm_inc_amount,
+                rpm_ttl,
+                reject_over_limit,
             ) = args[1:]
-            return [
+            rpm, tpm = (
                 self._check(
                     self.hashes.get(key, {}),
                     feature,
@@ -83,7 +87,17 @@ class FakeRedis:
                     tpm_basket_limit,
                     tpm_inc_amount,
                 ),
-            ]
+            )
+            if (
+                rpm_ttl != ""
+                and rpm_inc_amount > 0
+                and (not reject_over_limit or (rpm[0] and tpm[0]))
+            ):
+                bucket = self.hashes.setdefault(key, {})
+                for field in (feature, basket_field):
+                    bucket[field] = bucket.get(field, 0) + rpm_inc_amount
+                self.expirations[key] = rpm_ttl
+            return [rpm, tpm]
 
         assert num_keys == 1
         if "HINCRBY" in script:
@@ -116,7 +130,7 @@ class FakeRedis:
         return self.hashes.get(key, {}).get(field)
 
 
-async def test_update_contracts_increments_rpm_and_tpm_with_usage(mocker):
+async def test_update_contracts_increments_tpm_with_usage(mocker):
     mocker.patch.object(env, "ENABLE_TRAFFIC_CONTRACT_ENFORCEMENT", True)
     service = RedisService()
     increment = mocker.patch.object(
@@ -130,25 +144,14 @@ async def test_update_contracts_increments_rpm_and_tpm_with_usage(mocker):
         usage={"total_tokens": 37},
     )
 
-    increment.assert_has_awaits(
-        [
-            call(
-                key_type=TrafficContractKeyType.RPM,
-                service_type="ai",
-                increment_amount=1,
-            ),
-            call(
-                key_type=TrafficContractKeyType.TPM,
-                service_type="ai",
-                increment_amount=37,
-            ),
-        ],
-        any_order=True,
+    increment.assert_awaited_once_with(
+        key_type=TrafficContractKeyType.TPM,
+        service_type="ai",
+        increment_amount=37,
     )
-    assert increment.await_count == 2
 
 
-async def test_update_contracts_increments_only_rpm_without_usage(mocker):
+async def test_update_contracts_noops_without_usage(mocker):
     mocker.patch.object(env, "ENABLE_TRAFFIC_CONTRACT_ENFORCEMENT", True)
     service = RedisService()
     increment = mocker.patch.object(
@@ -159,11 +162,7 @@ async def test_update_contracts_increments_only_rpm_without_usage(mocker):
 
     await service.update_contracts(service_type="ai", usage=None)
 
-    increment.assert_awaited_once_with(
-        key_type=TrafficContractKeyType.RPM,
-        service_type="ai",
-        increment_amount=1,
-    )
+    increment.assert_not_awaited()
 
 
 async def test_update_contracts_noops_when_disabled(mocker):
@@ -267,5 +266,65 @@ async def test_check_feature_traffic_contracts_returns_rpm_and_tpm_decisions(moc
             20,
             10,
             2,
+            "",
+            1,
         ),
     )
+
+
+@pytest.mark.parametrize(
+    "feature_limit,basket_limit,tpm_limit,reject_over_limit,expected_admissions",
+    [
+        (3, 0, 0, True, 3),
+        (0, 3, 0, True, 3),
+        (0, 0, 1, True, 0),
+        (3, 0, 1, False, 10),
+        (0, 0, 0, False, 10),
+    ],
+)
+async def test_traffic_contract_admission_updates_rpm_in_redis(
+    feature_limit, basket_limit, tpm_limit, reject_over_limit, expected_admissions
+):
+    redis = FakeRedis()
+    service = RedisService()
+    service.redis = redis
+    key_prefix = "mlpa:traffic_contract"
+    await service.increment_feature_traffic_contract(
+        key_prefix=key_prefix,
+        key_type=TrafficContractKeyType.TPM,
+        feature="feature-a",
+        increment_amount=2,
+        now=125,
+    )
+
+    async def admit(feature):
+        return await service.check_feature_traffic_contracts(
+            key_prefix=key_prefix,
+            feature=feature,
+            rpm_limit=feature_limit,
+            tpm_limit=tpm_limit,
+            rpm_basket_limit=basket_limit,
+            tpm_basket_limit=0,
+            rpm_increment_amount=1,
+            tpm_increment_amount=0,
+            rpm_ttl_seconds=90,
+            reject_over_limit=reject_over_limit,
+            now=125,
+        )
+
+    features = ["feature-a", "feature-b"] * 5 if basket_limit else ["feature-a"] * 10
+    decisions = await asyncio.gather(*(admit(feature) for feature in features))
+    limited_by = "basket" if basket_limit else "feature"
+    if feature_limit or basket_limit:
+        assert sum(rpm.allowed for rpm, _ in decisions) == 3
+        assert decisions[-1][0].limited_by == limited_by
+    if tpm_limit:
+        assert all(not tpm.allowed for _, tpm in decisions)
+
+    rpm_key = f"{key_prefix}:rpm:120"
+    if expected_admissions:
+        bucket = redis.hashes[rpm_key]
+        assert bucket[TRAFFIC_CONTRACT_BASKET_FIELD] == expected_admissions
+        assert redis.expirations[rpm_key] == 90
+    else:
+        assert rpm_key not in redis.hashes

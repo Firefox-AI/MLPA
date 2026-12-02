@@ -468,20 +468,12 @@ async def test_search_updates_traffic_contracts(
         await asyncio.gather(*tasks)
 
     expected = []
-    if enabled:
+    if enabled and expected_tpm is not None:
         expected.append(
             call(
-                key_type=TrafficContractKeyType.RPM,
+                key_type=TrafficContractKeyType.TPM,
                 service_type="search",
-                increment_amount=1,
+                increment_amount=expected_tpm,
             )
         )
-        if expected_tpm is not None:
-            expected.append(
-                call(
-                    key_type=TrafficContractKeyType.TPM,
-                    service_type="search",
-                    increment_amount=expected_tpm,
-                )
-            )
     assert increment.await_args_list == expected

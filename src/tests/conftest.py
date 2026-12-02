@@ -36,11 +36,15 @@ def _force_mlpa_debug_false():
     monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setenv("MLPA_DEBUG", "false")
     monkeypatch.setenv("ENABLE_TRAFFIC_CONTRACT_ENFORCEMENT", "false")
+    monkeypatch.setenv("PRIVACY_FILTER_RATE_LIMIT_RPM_LIMIT", "0")
+    monkeypatch.setenv("PRIVACY_FILTER_RATE_LIMIT_TPM_LIMIT", "0")
     monkeypatch.setenv("ADDITIONAL_FXA_SCOPE_1", "")
     monkeypatch.setenv("ADDITIONAL_FXA_SCOPE_2", "")
     monkeypatch.setenv("ADDITIONAL_FXA_SCOPE_3", "")
     env.MLPA_DEBUG = False
     env.ENABLE_TRAFFIC_CONTRACT_ENFORCEMENT = False
+    env.PRIVACY_FILTER_RATE_LIMIT_RPM_LIMIT = 0
+    env.PRIVACY_FILTER_RATE_LIMIT_TPM_LIMIT = 0
     env.ADDITIONAL_FXA_SCOPE_1 = ""
     env.ADDITIONAL_FXA_SCOPE_2 = ""
     env.ADDITIONAL_FXA_SCOPE_3 = ""

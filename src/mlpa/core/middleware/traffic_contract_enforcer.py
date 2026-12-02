@@ -8,14 +8,7 @@ from mlpa.core.metrics import record_availability
 from mlpa.core.prometheus_metrics import AvailabilityReason
 from mlpa.core.request_timings import measure
 from mlpa.core.services.services import redis_service
-
-
-def _rate_limit_response(retry_after_seconds: int) -> HTTPException:
-    return HTTPException(
-        status_code=429,
-        detail={"error": ERROR_CODE_TRAFFIC_CONTRACT_EXCEEDED},
-        headers={"Retry-After": str(retry_after_seconds)},
-    )
+from mlpa.core.utils import rate_limited
 
 
 def _set_traffic_contract_modes(
@@ -44,6 +37,7 @@ async def enforce_traffic_contract(
         if contract is None:
             return
 
+        reject_over_limit = env.TRAFFIC_CONTRACT_429_IF_NOT_ALLOWED
         try:
             (
                 rpm_decision,
@@ -59,6 +53,8 @@ async def enforce_traffic_contract(
                 tpm_increment_amount=0,  # Token usage is incremented after the response.
                 rpm_window_seconds=env.TRAFFIC_CONTRACT_RPM_WINDOW_SECONDS,
                 tpm_window_seconds=env.TRAFFIC_CONTRACT_TPM_WINDOW_SECONDS,
+                rpm_ttl_seconds=env.TRAFFIC_CONTRACT_COUNTER_TTL_SECONDS,
+                reject_over_limit=reject_over_limit,
             )
         except Exception as exc:
             logger.error(
@@ -89,8 +85,10 @@ async def enforce_traffic_contract(
                 f"feature_count={decision.feature_count}, "
                 f"basket_count={decision.basket_count}"
             )
-            if env.TRAFFIC_CONTRACT_429_IF_NOT_ALLOWED:
+            if reject_over_limit:
                 record_availability(
                     authorized_request, AvailabilityReason.TRAFFIC_CONTRACT_VIOLATION
                 )
-                raise _rate_limit_response(decision.retry_after_seconds)
+                raise rate_limited(
+                    ERROR_CODE_TRAFFIC_CONTRACT_EXCEEDED, decision.retry_after_seconds
+                )
