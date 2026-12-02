@@ -13,15 +13,17 @@ from mlpa.core.config import (
     env,
 )
 from mlpa.core.consts import TrafficContractKeyType, TrafficContractMode
+from mlpa.core.prometheus_metrics import AvailabilityOutcome, AvailabilityReason
 from mlpa.core.services.services import redis_service
 from tests.consts import TEST_FXA_TOKEN, TEST_USER_ID
 
 
 @pytest.mark.parametrize("debug", [False, True])
 def test_filter_forwards_items_to_privacy_filter(
-    mocked_client_integration, httpx_mock, mocker, debug
+    mocked_client_integration, httpx_mock, mocker, metrics_spy, debug
 ):
     mocker.patch.object(env, "PRIVACY_FILTER_ENABLED", True)
+    mocker.patch.object(env, "MLPA_LAUNCH_COUNTRIES", {"US"})
     upstream_response = {
         "results": [
             {
@@ -48,7 +50,7 @@ def test_filter_forwards_items_to_privacy_filter(
         json=upstream_response,
     )
 
-    headers = {"authorization": f"Bearer {TEST_FXA_TOKEN}"}
+    headers = {"authorization": f"Bearer {TEST_FXA_TOKEN}", "X-Geo-Country": "US"}
     if debug:
         headers["debug-timing"] = "true"
     response = mocked_client_integration.post(
@@ -71,6 +73,22 @@ def test_filter_forwards_items_to_privacy_filter(
             "upstream",
         ]
     assert data == upstream_response
+    assert (
+        metrics_spy.value(
+            "privacy_filter_availability",
+            outcome=AvailabilityOutcome.SUCCESS,
+            reason=AvailabilityReason.VALID_RESPONSE,
+        )
+        == 1
+    )
+    assert (
+        metrics_spy.value(
+            "privacy_filter_availability_by_country",
+            outcome=AvailabilityOutcome.SUCCESS,
+            client_country="US",
+        )
+        == 1
+    )
 
     request = httpx_mock.get_request()
     assert request is not None
@@ -83,9 +101,22 @@ def test_filter_forwards_items_to_privacy_filter(
     )
 
 
-@pytest.mark.parametrize("upstream_status", [413, 503])
+@pytest.mark.parametrize(
+    ("upstream_status", "outcome", "reason"),
+    [
+        (413, AvailabilityOutcome.EXCLUDED, AvailabilityReason.PAYLOAD_TOO_LARGE),
+        (429, AvailabilityOutcome.EXCLUDED, AvailabilityReason.RATE_LIMITED_UPSTREAM),
+        (503, AvailabilityOutcome.FAILURE, AvailabilityReason.UPSTREAM_ERROR),
+    ],
+)
 def test_filter_preserves_upstream_error_status(
-    mocked_client_integration, httpx_mock, mocker, upstream_status
+    mocked_client_integration,
+    httpx_mock,
+    mocker,
+    metrics_spy,
+    upstream_status,
+    outcome,
+    reason,
 ):
     mocker.patch.object(env, "PRIVACY_FILTER_ENABLED", True)
     httpx_mock.add_response(
@@ -103,6 +134,10 @@ def test_filter_preserves_upstream_error_status(
 
     assert response.status_code == upstream_status
     assert response.json() == {"error": "Error filtering data"}
+    assert (
+        metrics_spy.value("privacy_filter_availability", outcome=outcome, reason=reason)
+        == 1
+    )
 
 
 @pytest.mark.parametrize("upstream_status", [200, 503])
@@ -166,7 +201,7 @@ def test_filter_charges_rpm_before_forwarding_and_blocks_next_request(
 
 
 def test_filter_limits_ten_concurrent_requests_from_one_user(
-    mocked_client_integration, httpx_mock, mocker
+    mocked_client_integration, httpx_mock, mocker, metrics_spy
 ):
     mocker.patch.object(env, "PRIVACY_FILTER_ENABLED", True)
     mocker.patch.object(env, "PRIVACY_FILTER_RATE_LIMIT_RPM_LIMIT", 3)
@@ -195,7 +230,10 @@ def test_filter_limits_ten_concurrent_requests_from_one_user(
         redis_service, "increment_feature_traffic_contract", side_effect=increment
     )
     httpx_mock.add_response(
-        method="POST", url=PRIVACY_FILTER_URL, json={}, is_reusable=True
+        method="POST",
+        url=PRIVACY_FILTER_URL,
+        json={"results": [{"masked_text": "text", "spans": [], "tokens": 1}]},
+        is_reusable=True,
     )
 
     def submit():
@@ -213,6 +251,17 @@ def test_filter_limits_ten_concurrent_requests_from_one_user(
         sorted(response.status_code for response in responses) == [200] * 3 + [429] * 7
     )
     assert len(httpx_mock.get_requests()) == 3
+    samples = [
+        (sample.labels, sample.value)
+        for sample in metrics_spy.samples("privacy_filter_availability")
+        if sample.name.endswith("_total")
+    ]
+    assert sorted(
+        (labels["outcome"], labels["reason"], value) for labels, value in samples
+    ) == [
+        ("excluded", "rate_limited_platform", 7),
+        ("success", "valid_response", 3),
+    ]
     for response in responses:
         if response.status_code == 429:
             assert response.json() == {"error": ERROR_CODE_RATE_LIMIT_EXCEEDED}
@@ -319,7 +368,7 @@ def test_filter_charges_reported_tokens_and_blocks_above_tpm_limit(
 
 @pytest.mark.parametrize("fail_open", [False, True])
 def test_filter_handles_redis_check_failure(
-    mocked_client_integration, httpx_mock, mocker, fail_open
+    mocked_client_integration, httpx_mock, mocker, metrics_spy, fail_open
 ):
     mocker.patch.object(env, "PRIVACY_FILTER_ENABLED", True)
     mocker.patch.object(env, "PRIVACY_FILTER_RATE_LIMIT_RPM_LIMIT", 1)
@@ -328,7 +377,11 @@ def test_filter_handles_redis_check_failure(
         redis_service, "check_feature_traffic_contracts", side_effect=ConnectionError
     )
     if fail_open:
-        httpx_mock.add_response(method="POST", url=PRIVACY_FILTER_URL, json={})
+        httpx_mock.add_response(
+            method="POST",
+            url=PRIVACY_FILTER_URL,
+            json={"results": [{"masked_text": "text"}]},
+        )
 
     response = mocked_client_integration.post(
         "/privacy-filter/",
@@ -338,6 +391,16 @@ def test_filter_handles_redis_check_failure(
 
     assert response.status_code == (200 if fail_open else 503)
     assert len(httpx_mock.get_requests()) == int(fail_open)
+    samples = [
+        (sample.labels, sample.value)
+        for sample in metrics_spy.samples("privacy_filter_availability")
+        if sample.name.endswith("_total")
+    ]
+    assert samples == [
+        ({"outcome": "success", "reason": "valid_response"}, 1)
+        if fail_open
+        else ({"outcome": "failure", "reason": "traffic_contract_unavailable"}, 1)
+    ]
 
 
 @pytest.mark.parametrize("result", [{}, {"tokens": None}, {"tokens": 0}, {"tokens": 6}])
@@ -426,7 +489,7 @@ def test_filter_rejects_invalid_fxa_auth(mocked_client_integration, mocker):
 
 
 def test_filter_rejects_invalid_fxa_auth_when_enabled(
-    mocked_client_integration, mocker
+    mocked_client_integration, mocker, metrics_spy
 ):
     mocker.patch.object(env, "PRIVACY_FILTER_ENABLED", True)
     response = mocked_client_integration.post(
@@ -436,3 +499,11 @@ def test_filter_rejects_invalid_fxa_auth_when_enabled(
     )
 
     assert response.status_code == 401
+    assert (
+        metrics_spy.value(
+            "privacy_filter_availability",
+            outcome=AvailabilityOutcome.EXCLUDED,
+            reason=AvailabilityReason.AUTH_REJECTED,
+        )
+        == 1
+    )

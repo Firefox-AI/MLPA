@@ -41,6 +41,7 @@ class AvailabilityReason(StrEnum):
     SIGNUP_CAP_EXCEEDED = "signup_cap_exceeded"  # excluded
     GUEST_CAP_EXCEEDED = "guest_cap_exceeded"  # excluded
     BLOCKED = "blocked"  # excluded
+    FEATURE_DISABLED = "feature_disabled"  # excluded
     PROVISIONING_FAILURE = "provisioning_failure"  # failure
     TRAFFIC_CONTRACT_VIOLATION = "traffic_contract_violation"  # excluded
     TRAFFIC_CONTRACT_UNAVAILABLE = "traffic_contract_unavailable"  # failure
@@ -72,6 +73,7 @@ _AVAILABILITY_OUTCOME_BY_REASON: dict[AvailabilityReason, AvailabilityOutcome] =
     AvailabilityReason.SIGNUP_CAP_EXCEEDED: AvailabilityOutcome.EXCLUDED,
     AvailabilityReason.GUEST_CAP_EXCEEDED: AvailabilityOutcome.EXCLUDED,
     AvailabilityReason.BLOCKED: AvailabilityOutcome.EXCLUDED,
+    AvailabilityReason.FEATURE_DISABLED: AvailabilityOutcome.EXCLUDED,
     AvailabilityReason.PROVISIONING_FAILURE: AvailabilityOutcome.FAILURE,
     AvailabilityReason.VALID_RESPONSE: AvailabilityOutcome.SUCCESS,
     AvailabilityReason.UPSTREAM_ERROR: AvailabilityOutcome.FAILURE,
@@ -219,6 +221,10 @@ class PrometheusMetrics:
     search_request_rejections: Counter
     search_availability: Counter
     search_availability_by_country: Counter
+
+    # privacy filter
+    privacy_filter_availability: Counter
+    privacy_filter_availability_by_country: Counter
 
     # exa
     exa_errors: Counter
@@ -445,12 +451,6 @@ def build_metrics(registry: CollectorRegistry = REGISTRY) -> PrometheusMetrics:
             ["reason", "model", "service_type", "purpose"],
             registry=registry,
         ),
-        chat_availability=Counter(
-            "mlpa_chat_availability_total",
-            "Interim availability outcomes for chat completions. outcome is success/failure/excluded/abort; reason is the bounded cause. Availability = success / (success + failure).",
-            ["outcome", "reason", "model", "service_type", "purpose"],
-            registry=registry,
-        ),
         chat_completion_latency_by_country=Histogram(
             "mlpa_chat_completion_latency_by_country_seconds",
             "Chat completion latency in seconds, by launch-market client country "
@@ -468,6 +468,12 @@ def build_metrics(registry: CollectorRegistry = REGISTRY) -> PrometheusMetrics:
             "for the cardinality rationale.",
             ["client_country", "service_type"],
             buckets=BUCKETS_TTFT,
+            registry=registry,
+        ),
+        chat_availability=Counter(
+            "mlpa_chat_availability_total",
+            "Interim availability outcomes for chat completions. outcome is success/failure/excluded/abort; reason is the bounded cause. Availability = success / (success + failure).",
+            ["outcome", "reason", "model", "service_type", "purpose"],
             registry=registry,
         ),
         chat_availability_by_country=Counter(
@@ -506,6 +512,19 @@ def build_metrics(registry: CollectorRegistry = REGISTRY) -> PrometheusMetrics:
             "mlpa_search_request_rejections_total",
             "Number of search requests rejected due to budget, rate limit, payload size, signup or guest cap, invalid model name, or invalid request body.",
             ["reason", "model", "service_type", "purpose"],
+            registry=registry,
+        ),
+        privacy_filter_availability=Counter(
+            "mlpa_privacy_filter_availability_total",
+            "Availability outcomes for POST /privacy-filter. Availability = "
+            "success / (success + failure); excluded and abort are ineligible.",
+            ["outcome", "reason"],
+            registry=registry,
+        ),
+        privacy_filter_availability_by_country=Counter(
+            "mlpa_privacy_filter_availability_by_country_total",
+            "Availability outcomes for Privacy Filter by launch-market country.",
+            ["outcome", "client_country"],
             registry=registry,
         ),
         exa_errors=Counter(
