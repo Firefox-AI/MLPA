@@ -9,8 +9,10 @@ from fxa.errors import TrustError
 
 from mlpa.core.auth.authorize import authorize_chat_request
 from mlpa.core.classes import AuthorizedChatRequest, ChatRequest
-from mlpa.core.config import env
+from mlpa.core.config import ERROR_RESPONSES, env
 from mlpa.core.metrics import get_or_create_user_for_inference
+from mlpa.core.routers.guest.guest import get_guest_token, refresh_guest_token
+from mlpa.core.routers.mock.errors import mock_upstream_error, raise_mock_error
 from mlpa.core.utils import get_fxa_client, get_or_create_user
 from tests.consts import MOCK_CHAT_RESPONSE, MOCK_STREAMING_CHUNKS
 
@@ -70,14 +72,21 @@ async def mock_stream():
 
 @router.post(
     "/chat/completions",
-    description="Mock LiteLLM endpoint with simulated latency.",
+    description=(
+        "Mock of `POST /v1/chat/completions` with simulated latency. Send "
+        "`x-mlpa-mock-error` to get an error, see Mock errors in the Mock section."
+    ),
     tags=["Mock"],
+    responses=ERROR_RESPONSES,
 )
 async def chat_completion(
     request: Request,
+    # Declared before auth so HTTP-only scenarios skip it.
+    mock_error: Annotated[str | None, Depends(raise_mock_error)],
     authorized_chat_request: Annotated[
         AuthorizedChatRequest, Depends(authorize_chat_request)
     ],
+    x_mlpa_mock_error_after_chunks: Annotated[int, Header()] = 0,
 ):
     user_id = authorized_chat_request.user
     if not user_id:
@@ -94,10 +103,38 @@ async def chat_completion(
 
     await asyncio.sleep(env.MOCK_TTFT_MS / 1000)
 
+    if mock_error:
+        response = await mock_upstream_error(
+            mock_error,
+            bool(authorized_chat_request.stream),
+            x_mlpa_mock_error_after_chunks,
+        )
+        if response is not None:
+            return response
+
     if authorized_chat_request.stream:
         return StreamingResponse(mock_stream(), media_type="text/event-stream")
 
     return MOCK_CHAT_RESPONSE
+
+
+# Real guest handlers behind the mock error header.
+router.add_api_route(
+    "/verify/v1/guest",
+    get_guest_token,
+    description="Real `GET /verify/v1/guest` handler. Send `x-mlpa-mock-error` for HTTP error scenarios, see Mock errors in the Mock section.",
+    methods=["GET"],
+    tags=["Mock"],
+    dependencies=[Depends(raise_mock_error)],
+)
+router.add_api_route(
+    "/verify/v1/guest/refresh",
+    refresh_guest_token,
+    description="Real `POST /verify/v1/guest/refresh` handler. Send `x-mlpa-mock-error` for HTTP error scenarios, see Mock errors in the Mock section.",
+    methods=["POST"],
+    tags=["Mock"],
+    dependencies=[Depends(raise_mock_error)],
+)
 
 
 @router.post(

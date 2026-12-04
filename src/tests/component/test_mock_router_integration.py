@@ -1,9 +1,22 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
+from mlpa.core import config
+from mlpa.core.config import (
+    ERROR_CODE_BUDGET_LIMIT_EXCEEDED,
+    ERROR_CODE_GUEST_DISABLED,
+    ERROR_CODE_TOKEN_EXPIRED,
+    env,
+)
+from mlpa.core.routers.mock.scenarios import MOCK_ERRORS
+from mlpa.core.utils import GENERIC_UPSTREAM_ERROR
 from tests.consts import (
+    MOCK_CHAT_RESPONSE,
     MOCK_FXA_USER_DATA,
     MOCK_JWKS_RESPONSE,
     MOCK_MODEL_NAME,
+    MOCK_STREAMING_CHUNKS,
     SAMPLE_CHAT_REQUEST,
     TEST_FXA_TOKEN,
     TEST_USER_ID,
@@ -326,3 +339,118 @@ class TestMockRouterIntegration:
 
                 assert response.status_code == 200
                 assert (end_time - start_time) >= 0.1
+
+
+MOCK_ERROR_HEADERS = {
+    "authorization": f"Bearer {TEST_FXA_TOKEN}",
+    "service-type": "ai",
+    "purpose": "chat",
+}
+
+
+@pytest.fixture
+def mock_errors_enabled(monkeypatch):
+    monkeypatch.setattr(env, "MLPA_MOCK_ERRORS_ENABLED", True)
+    monkeypatch.setattr(env, "MOCK_TTFT_MS", 0)
+    monkeypatch.setattr(env, "MOCK_HANG_SECONDS", 0)
+
+
+def _mock_chat(client, scenario, stream=False, after_chunks=None):
+    headers = {**MOCK_ERROR_HEADERS, "x-mlpa-mock-error": scenario}
+    if after_chunks is not None:
+        headers["x-mlpa-mock-error-after-chunks"] = str(after_chunks)
+    return client.post(
+        "/mock/chat/completions",
+        headers=headers,
+        json={**sample_chat_request, "stream": stream},
+    )
+
+
+@pytest.mark.usefixtures("mock_errors_enabled")
+class TestMockErrors:
+    @pytest.mark.parametrize("stream", [False, True])
+    @pytest.mark.parametrize("scenario", MOCK_ERRORS)
+    def test_coded_scenarios(self, mocked_client_integration, scenario, stream):
+        err = MOCK_ERRORS[scenario]
+        response = _mock_chat(mocked_client_integration, scenario, stream)
+
+        if stream and err.upstream:
+            assert response.status_code == 200
+            assert response.text == f'data: {{"error": {err.error}}}\n\n'
+            return
+        assert response.status_code == err.status
+        assert response.json() == {"error": err.error}
+        if err.error == ERROR_CODE_BUDGET_LIMIT_EXCEEDED:
+            assert int(response.headers["retry-after"]) > 0
+        else:
+            assert response.headers.get("retry-after") == err.retry_after
+
+    def test_upstream_status(self, mocked_client_integration):
+        response = _mock_chat(mocked_client_integration, "upstream-502")
+        assert response.status_code == 502
+        assert response.json() == {"error": GENERIC_UPSTREAM_ERROR}
+
+    def test_upstream_status_streaming(self, mocked_client_integration):
+        response = _mock_chat(mocked_client_integration, "upstream-502", stream=True)
+        assert response.status_code == 200
+        assert response.text == (
+            f'data: {{"code": 502, "error": "{GENERIC_UPSTREAM_ERROR}"}}\n\n'
+        )
+
+    def test_error_after_chunks(self, mocked_client_integration):
+        response = _mock_chat(mocked_client_integration, "1", True, after_chunks=2)
+        assert response.text == "".join(MOCK_STREAMING_CHUNKS[:2]) + (
+            'data: {"error": 1}\n\n'
+        )
+
+    def test_html_502(self, mocked_client_integration):
+        response = _mock_chat(mocked_client_integration, "html-502")
+        assert response.status_code == 502
+        assert response.headers["content-type"].startswith("text/html")
+
+    def test_hang_then_normal_response(self, mocked_client_integration):
+        response = _mock_chat(mocked_client_integration, "hang")
+        assert response.status_code == 200
+        assert response.json() == MOCK_CHAT_RESPONSE
+
+    def test_unknown_scenario(self, mocked_client_integration):
+        response = _mock_chat(mocked_client_integration, "nope")
+        assert response.status_code == 400
+
+    def test_http_errors_skip_auth(self, mocked_client_integration):
+        response = mocked_client_integration.post(
+            "/mock/chat/completions",
+            headers={"x-mlpa-mock-error": "17"},
+            json=sample_chat_request,
+        )
+        assert response.status_code == 401
+        assert response.json() == {"error": ERROR_CODE_TOKEN_EXPIRED}
+
+    def test_guest_issue(self, mocked_client_integration):
+        response = mocked_client_integration.get(
+            "/mock/verify/v1/guest", headers={"x-mlpa-mock-error": "15-issue"}
+        )
+        assert response.status_code == 404
+        assert response.json() == {"error": ERROR_CODE_GUEST_DISABLED}
+
+    @pytest.mark.parametrize("scenario", ["12", "15", "16"])
+    def test_guest_refresh(self, mocked_client_integration, scenario):
+        response = mocked_client_integration.post(
+            "/mock/verify/v1/guest/refresh", headers={"x-mlpa-mock-error": scenario}
+        )
+        assert response.status_code == MOCK_ERRORS[scenario].status
+        assert response.json() == {"error": int(scenario)}
+
+
+def test_mock_errors_disabled_ignores_header(mocked_client_integration, monkeypatch):
+    monkeypatch.setattr(env, "MOCK_TTFT_MS", 0)
+    response = _mock_chat(mocked_client_integration, "1")
+    assert response.status_code == 200
+    assert response.json() == MOCK_CHAT_RESPONSE
+
+
+def test_every_error_code_has_a_mock():
+    codes = {v for k, v in vars(config).items() if k.startswith("ERROR_CODE_")}
+    mocked = {err.error for err in MOCK_ERRORS.values()}
+    fastly_only = {config.ERROR_CODE_FASTLY_WAF_RATE_LIMIT}
+    assert codes - mocked == fastly_only
