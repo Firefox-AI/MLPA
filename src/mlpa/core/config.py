@@ -933,6 +933,8 @@ class Env(BaseSettings):
 
     # Mock settings
     MOCK_TTFT_MS: int = 200  # time to first token
+    MLPA_MOCK_ERRORS_ENABLED: bool = False  # x-mlpa-mock-error header on /mock routes
+    MOCK_HANG_SECONDS: int = 120  # "hang" mock error scenario
     MOCK_STREAMING_CHUNK_LATENCY_MS: int = (
         50  # latency between streaming chunks (50 corresponds to ~20 stream chunks/sec)
     )

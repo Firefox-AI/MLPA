@@ -53,7 +53,7 @@ class RejectionMatch:
         return _REJECTION_TO_AVAILABILITY_REASON[self.reason]
 
 
-_RATE_LIMIT_REJECTION: dict[int, tuple[int, PrometheusRejectionReason, str, str]] = {
+RATE_LIMIT_REJECTION: dict[int, tuple[int, PrometheusRejectionReason, str, str]] = {
     ERROR_CODE_BUDGET_LIMIT_EXCEEDED: (
         429,
         PrometheusRejectionReason.BUDGET_EXCEEDED,
@@ -153,8 +153,8 @@ def classify_upstream_error(
             and _LITELLM_KEY_BUDGET_ERROR in error_text
         ):
             error_code = ERROR_CODE_GUEST_BUDGET_LIMIT_EXCEEDED
-        if error_code is not None and error_code in _RATE_LIMIT_REJECTION:
-            http_status, reason, retry_after, log_prefix = _RATE_LIMIT_REJECTION[
+        if error_code is not None and error_code in RATE_LIMIT_REJECTION:
+            http_status, reason, retry_after, log_prefix = RATE_LIMIT_REJECTION[
                 error_code
             ]
             if error_code == ERROR_CODE_BUDGET_LIMIT_EXCEEDED:

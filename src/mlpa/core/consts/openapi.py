@@ -109,6 +109,157 @@ happen after the stream started arrive inside it as `data: {"error": N}`.
 See the Guest section for the full guest flow.
 """
 
+MOCK_DESCRIPTION = """
+Mock endpoints for client tests and load tests. They never call LiteLLM or a
+model provider. `POST /mock/chat/completions` runs real auth and user lookup,
+waits `MOCK_TTFT_MS` (default 200 ms), then answers with a fixed `"mock"`
+completion. Streamed chunks come every `MOCK_STREAMING_CHUNK_LATENCY_MS`
+(default 50 ms).
+
+## Mock errors
+
+Trigger any MLPA error on demand to test client error handling, without
+waiting for a real budget limit or outage. Send the `x-mlpa-mock-error` header
+to a mock route and get the same status, body and headers as the real
+endpoint.
+
+| Real endpoint |
+|---|
+| `POST /v1/chat/completions` |
+| `GET /verify/v1/guest` |
+| `POST /verify/v1/guest/refresh` |
+
+Mock errors work only with `MLPA_MOCK_ERRORS_ENABLED=true` (dev and stage).
+It's off by default and in prod. With the flag off MLPA ignores both headers
+and the mock routes answer normally.
+
+### Request headers
+
+| Header | Value | Default |
+|---|---|---|
+| `x-mlpa-mock-error` | a scenario from the tables below | none |
+| `x-mlpa-mock-error-after-chunks` | integer, `0` to `2` | `0` |
+
+All other headers (`authorization`, `service-type`, `purpose`, ...) work the
+same as on the real endpoint.
+
+### HTTP errors and upstream errors
+
+The real MLPA sends errors in two ways, and the mock copies both.
+
+**HTTP errors** happen before MLPA starts the answer (auth, caps, guest
+tokens, traffic contract). They always come as an HTTP status, also with
+`"stream": true`. The mock raises them before auth, so the request needs no
+valid token or body.
+
+**Upstream errors** come from LiteLLM (budgets, rate limits, bad requests).
+The mock runs real auth first, so send a valid token, `service-type` and body
+like for a real request.
+
+* `"stream": false`: the HTTP status with a JSON body.
+* `"stream": true`: HTTP 200 with `content-type: text/event-stream`, then one
+  SSE event with the error. The stream ends there, without `data: [DONE]`.
+
+Stream with `x-mlpa-mock-error: 1` and `x-mlpa-mock-error-after-chunks: 1`:
+
+```
+HTTP/1.1 200 OK
+content-type: text/event-stream
+
+data: {"choices":[{"delta":{"content":"mock token 1"}}]}
+
+data: {"error": 1}
+```
+
+Read the numeric `error` first. String messages are for humans and can change.
+What clients should do for each code is in the error code table at the top.
+
+### Upstream error scenarios
+
+Only on `POST /mock/chat/completions`. Status and `Retry-After` are for
+`"stream": false`. With `"stream": true` it's 200 and `data: {"error": N}`
+with no `Retry-After`.
+
+| Scenario | Status | Body | `Retry-After` | Real cause |
+|---|---|---|---|---|
+| `1` | 429 | `{"error": 1}` | seconds until 00:20 in `LITELLM_TIMEZONE`, same math as prod | The user's budget is used up. |
+| `2` | 429 | `{"error": 2}` | `60` | User rate limit (RPM/TPM). |
+| `3` | 413 | `{"error": 3}` | none | Request or context window too large. |
+| `5` | 429 | `{"error": 5}` | `60` | Model provider rate limit. |
+| `8` | 400 | `{"error": 8}` | none | Invalid model name. |
+| `9` | 400 | `{"error": 9}` | none | Invalid request body. |
+| `10` | 500 | `{"error": 10}` | `300` | Global budget for all users used up. |
+| `11` | 429 | `{"error": 11}` | `3600` | Shared budget for all guests used up. |
+
+### HTTP error scenarios
+
+Work on all three mock routes, raised before auth.
+
+| Scenario | Status | Body | `Retry-After` | Real cause | Where prod sends it |
+|---|---|---|---|---|---|
+| `4` | 403 | `{"error": 4}` | none | Signup cap reached, new user rejected. | chat |
+| `12` | 403 | `{"error": 12}` | none | Guest cap full and this guest has no slot. | chat, refresh |
+| `13` | 429 | `{"error": 13}` | `60` (prod: seconds until the next window) | Traffic contract exceeded. | chat |
+| `14` | 400 | `{"error": 14}` | none | `service-type` not allowed for this auth method (e.g. guests). | chat |
+| `15` | 401 | `{"error": 15}` | none | Guest kill switch off. | chat, refresh |
+| `15-issue` | 404 | `{"error": 15}` | none | Same kill switch, as `GET /verify/v1/guest` answers it. | guest issue |
+| `16` | 401 | `{"error": 16}` | none | Guest token too old to refresh. | refresh |
+| `17` | 401 | `{"error": 17}` | none | FxA or guest token expired. | chat |
+| `blocked` | 403 | `{"error": "User is blocked."}` | none | User blocked by an admin. | chat |
+
+The mock doesn't check the route, so `17` also works on guest issue. Use the
+"Where prod sends it" column to test what clients really get.
+
+### Transport scenarios
+
+Only on `POST /mock/chat/completions`.
+
+| Scenario | Response | Real cause |
+|---|---|---|
+| `upstream-<status>` (e.g. `upstream-502`, `upstream-503`) | Non-stream: that status with `{"error": "Upstream service returned an error"}`. Stream: 200, then `data: {"code": <status>, "error": "Upstream service returned an error"}`. Note the key is `code`, not `error`. | LiteLLM or the provider failed with no MLPA error code. With `after-chunks` it looks like a provider drop in the middle of an answer. |
+| `html-502` | 502 with `content-type: text/html` and `<html><body><h1>502 Bad Gateway</h1></body></html>`, also with `"stream": true`. | Load balancer or gateway in front of MLPA fails. The body isn't JSON. |
+| `hang` | Waits `MOCK_HANG_SECONDS` (default 120, set per env), then answers normally. | Slow or stuck upstream. |
+
+Codes 6 and 7 come from Fastly at the edge, MLPA never sends them, so there's
+no mock for them.
+
+### Unknown scenarios
+
+`POST /mock/chat/completions` answers 400 with
+`{"error": "Unknown mock scenario, use one of: [...]"}` and the full list.
+The guest mock routes ignore unknown scenarios and upstream scenarios, and
+answer normally.
+
+### Examples
+
+```bash
+MLPA=https://<mlpa-host>
+BODY='{"model": "mock", "messages": [{"role": "user", "content": "hi"}]}'
+
+# Budget used up, non-stream: 429, {"error": 1}, Retry-After
+curl -i -X POST "$MLPA/mock/chat/completions" \\
+  -H "authorization: Bearer $FXA_TOKEN" -H "service-type: ai" \\
+  -H "content-type: application/json" \\
+  -H "x-mlpa-mock-error: 1" -d "$BODY"
+
+# Rate limit after 2 streamed chunks: 200, 2 chunks, data: {"error": 2}
+curl -N -X POST "$MLPA/mock/chat/completions" \\
+  -H "authorization: Bearer $FXA_TOKEN" -H "service-type: ai" \\
+  -H "content-type: application/json" \\
+  -H "x-mlpa-mock-error: 2" -H "x-mlpa-mock-error-after-chunks: 2" \\
+  -d '{"model": "mock", "stream": true, "messages": [{"role": "user", "content": "hi"}]}'
+
+# Token expired, no token needed: 401, {"error": 17}
+curl -i -X POST "$MLPA/mock/chat/completions" -H "x-mlpa-mock-error: 17"
+
+# Guest refresh, token too old: 401, {"error": 16}
+curl -i -X POST "$MLPA/mock/verify/v1/guest/refresh" -H "x-mlpa-mock-error: 16"
+
+# Guest issue with guests off: 404, {"error": 15}
+curl -i "$MLPA/mock/verify/v1/guest" -H "x-mlpa-mock-error: 15-issue"
+```
+"""
+
 TAGS_METADATA = [
     {"name": "Health", "description": "Health check endpoints."},
     {"name": "Metrics", "description": "Prometheus metrics endpoints."},
@@ -127,7 +278,7 @@ TAGS_METADATA = [
         "description": GUEST_DESCRIPTION,
     },
     {"name": "LiteLLM", "description": "Endpoints for interacting with LiteLLM."},
-    {"name": "Mock", "description": "Mock endpoints for testing purposes."},
+    {"name": "Mock", "description": MOCK_DESCRIPTION},
     {
         "name": "User Management",
         "description": "Endpoints for managing user blocking status and budgets.",
