@@ -761,8 +761,6 @@ class Env(BaseSettings):
             ],
             "exa": ["answer", "sw-answer"],
             "liner": ["liner-answer"],
-            "deepseek-v4.1-flash": ["widget-generation"],
-            "deepseek-v4.1-flash-1017": ["widget-generation"],
         }
 
     def valid_service_type_for_model(self, service_type: str, model: str) -> bool:
@@ -810,7 +808,7 @@ class Env(BaseSettings):
         )
 
     # Logging
-    LOG_JSON: bool = False  # Set to True for GKE deployment
+    LOG_JSON: bool = False
     LOGURU_LEVEL: str = "INFO"
     LOG_FILE: str = "logs/mlpa.log"
     LOG_ROTATION: str = "500 MB"
