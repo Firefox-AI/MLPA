@@ -13,11 +13,11 @@ def make_request(value=None, receive=None):
 
 
 @pytest.mark.parametrize("value", [None, "", "false", "0", "1", "yes", "invalid"])
-def test_disabled_timing_does_not_create_state(value):
+def test_measure_records_spans_without_opt_in(value):
     request = make_request(value)
     with measure("auth_check", request):
         pass
-    assert not hasattr(request.state, "debug_spans")
+    assert [span["name"] for span in request.state.debug_spans] == ["auth_check"]
 
 
 async def test_concurrent_requests_keep_separate_timings():
@@ -34,14 +34,15 @@ async def test_concurrent_requests_keep_separate_timings():
 
 
 @pytest.mark.parametrize("fail", [False, True])
-async def test_middleware_records_full_stream_or_failure(mocker, fail):
+@pytest.mark.parametrize("header", [None, "true"])
+async def test_middleware_records_full_stream_or_failure(mocker, fail, header):
     # A fake monotonic clock makes the stream/body/background boundaries exact.
     now = [1.0]
     mocker.patch(
         "mlpa.core.request_timings.time.perf_counter", side_effect=lambda: now[0]
     )
     log = mocker.patch("mlpa.core.request_timings.logger")
-    request = make_request("true")
+    request = make_request(header)
 
     async def app(scope, receive, send):
         with measure("upstream", Request(scope)):
@@ -73,20 +74,23 @@ async def test_middleware_records_full_stream_or_failure(mocker, fail):
         {"name": "upstream", "start_ms": 0.0, "duration_ms": 1000},
     ]
     assert "debug_timings" not in fields
+    assert fields["status_code"] == 200
     assert fields["response_complete"] is not fail
     log.bind.return_value.info.assert_called_once_with("Request timings")
 
 
-async def test_middleware_does_not_log_without_debug_header(mocker):
+async def test_middleware_logs_when_app_exits_before_sending_a_response(mocker):
     log = mocker.patch("mlpa.core.request_timings.logger")
     request = make_request()
     app = mocker.AsyncMock()
     await RequestTimingsMiddleware(app)(
         request.scope, mocker.AsyncMock(), mocker.AsyncMock()
     )
-    assert not hasattr(request.state, "debug_spans")
     app.assert_awaited_once()
-    log.bind.assert_not_called()
+    fields = log.bind.call_args.kwargs
+    assert fields["status_code"] == 500
+    assert fields["response_complete"] is False
+    assert [span["name"] for span in fields["spans"]] == ["total"]
 
 
 @pytest.mark.parametrize(

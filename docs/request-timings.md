@@ -2,8 +2,8 @@
 
 ## Response format
 
-Send `debug-timing: true` as a header to enable request timing tracking and response.
-Timing data is returned only for HTTP 200 responses. Other status codes retain their original response body and headers; debug-enabled requests still log timings.
+The middleware records and logs timings for every HTTP request. Send the
+`debug-timing: true` header to include spans in eligible HTTP 200 responses.
 HTTP 200 JSON object responses include a top-level `spans` array. HTTP 200 SSE streams ending with `data: [DONE]` receive one additional `data: {"spans": [...]}`
 event. Clients must continue reading after `[DONE]` to receive it.
 
@@ -42,14 +42,20 @@ information. Their total span ends at that snapshot. The log total ends after th
 final ASGI body send, or when processing exits on failure; this does not mean the
 client has received the bytes.
 
+For streaming and non-streaming chat, LiteLLM spend logs receive a snapshot in
+`metadata.spend_logs_metadata.spans` even when `debug-timing` is absent. The
+`total` span measures time from MLPA request entry to the outbound snapshot.
+The snapshot includes completed spans such as `request_preparation`. The
+upstream and response-send spans are recorded later in MLPA's request-completion
+log.
+
 `db` measures user resolution, including HTTP provisioning when a user is new.
 `upstream` measures the LiteLLM round trip, not just model-provider execution.
 For streaming it also includes chunk processing and forwarding waits.
 
 ### Pre-processing and authentication
 
-Chat, search, and privacy-filter requests have these additional spans when
-debug timing is enabled:
+Chat, search, and privacy-filter requests have these additional spans.
 
 | Span | Boundary |
 | --- | --- |
@@ -64,8 +70,8 @@ check itself and excluding its downstream `call_next` wait.
 
 Body reading and JSON parsing timings use `TimingRoute` and `TimingRequest`.
 `register_middleware()` selects the route class for subsequently registered app
-routes; included routers must select `TimingRoute` themselves (as the filter
-router does). Requests without the debug header use the ordinary route request.
+routes. Included routers must select `TimingRoute` themselves, as the filter
+router does.
 
 ### Streaming and transport
 

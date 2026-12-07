@@ -38,6 +38,8 @@ async def test_stream_handshake_and_first_chunk_boundaries(mocker, metrics_spy, 
 
     @asynccontextmanager
     async def stream(*args, **kwargs):
+        sent_spans = kwargs["json"]["metadata"]["spend_logs_metadata"]["spans"]
+        assert [span["name"] for span in sent_spans] == ["total", "request_preparation"]
         now[0] = 1.1
         if mode == "connect_error":
             raise httpx.ConnectError("unreachable")

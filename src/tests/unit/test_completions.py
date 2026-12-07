@@ -243,6 +243,8 @@ async def test_get_completion_success(mocker, metrics_spy):
     assert sent_json["user"] == SAMPLE_REQUEST.user
     assert sent_json["stream"] == SAMPLE_REQUEST.stream
     assert "service_type" not in sent_json
+    spans = sent_json["metadata"]["spend_logs_metadata"]["spans"]
+    assert [span["name"] for span in spans] == ["total", "request_preparation"]
 
     metrics_spy.assert_only(
         _expect_metrics(

@@ -1,4 +1,4 @@
-"""Opt-in request timings, stored on the shared ASGI request state."""
+"""Request timings stored on the shared ASGI request state."""
 
 import json
 import time
@@ -11,14 +11,8 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from mlpa.core.logger import logger
 
 
-def timing_enabled(request: Request) -> bool:
-    return request.headers.get("debug-timing", "").strip().lower() == "true"
-
-
 def record_timing(request: Request, name: str, start_time: float) -> None:
     """Record a completed interval, including a milestone from request entry."""
-    if not timing_enabled(request):
-        return
     request.state.debug_spans.append(
         {
             "name": name,
@@ -60,13 +54,11 @@ class RequestDebugTiming:
         self.start_time: float | None = None
 
     def __enter__(self):
-        self.start_time = None
-        if timing_enabled(self.request):
-            self.start_time = time.perf_counter()
-            if not hasattr(self.request.state, "debug_timing_start"):
-                # Direct service calls outside middleware use the first span as origin.
-                self.request.state.debug_timing_start = self.start_time
-                self.request.state.debug_spans = []
+        self.start_time = time.perf_counter()
+        if not hasattr(self.request.state, "debug_timing_start"):
+            # Direct service calls outside middleware use the first span as origin.
+            self.request.state.debug_timing_start = self.start_time
+            self.request.state.debug_spans = []
         return self
 
     def __exit__(self, exc_type, exc_value, traceback):
@@ -95,9 +87,9 @@ class RequestTimingsMiddleware:
             return
 
         request = Request(scope)
-        if not timing_enabled(request):
-            await self.app(scope, receive, send)
-            return
+        include_spans = (
+            request.headers.get("debug-timing", "").strip().lower() == "true"
+        )
 
         start_time = time.perf_counter()
         request.state.debug_timing_start = start_time
@@ -112,10 +104,10 @@ class RequestTimingsMiddleware:
 
         async def send_timed(message: Message):
             nonlocal finished_at, status_code, response_start
-            nonlocal is_event_stream, stream_tail
-            nonlocal first_body_sent
+            nonlocal is_event_stream, stream_tail, first_body_sent
             if message["type"] == "http.response.start":
                 status_code = message["status"]
+            if include_spans and message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
                 content_type = headers.get("content-type", "").split(";", 1)[0].strip()
                 is_event_stream = (
@@ -188,17 +180,12 @@ class RequestTimingsMiddleware:
                         )
                         message = {**message, "body": chunk + separator + event}
             await send(message)
-            if (
-                message["type"] == "http.response.body"
-                and not first_body_sent
-                and message.get("body")
-            ):
-                first_body_sent = True
-                record_timing(request, "first_byte_returned", start_time)
-            if message["type"] == "http.response.body" and not message.get(
-                "more_body", False
-            ):
-                finished_at = time.perf_counter()
+            if message["type"] == "http.response.body":
+                if not first_body_sent and message.get("body"):
+                    first_body_sent = True
+                    record_timing(request, "first_byte_returned", start_time)
+                if not message.get("more_body", False):
+                    finished_at = time.perf_counter()
 
         try:
             await self.app(scope, receive, send_timed)

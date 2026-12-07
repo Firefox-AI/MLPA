@@ -1,11 +1,11 @@
-"""Opt-in body reading and JSON parsing timings at the FastAPI boundary."""
+"""Body reading and JSON parsing timings at the FastAPI boundary."""
 
 from typing import Any
 
 from fastapi.routing import APIRoute
 from starlette.requests import Request
 
-from mlpa.core.request_timings import measure, timing_enabled
+from mlpa.core.request_timings import measure
 
 
 class TimingRequest(Request):
@@ -29,8 +29,6 @@ class TimingRoute(APIRoute):
         handler = super().get_route_handler()
 
         async def timed_handler(request: Request):
-            if not timing_enabled(request):
-                return await handler(request)
             return await handler(TimingRequest(request.scope, request.receive))
 
         return timed_handler
