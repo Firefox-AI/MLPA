@@ -11,43 +11,54 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from mlpa.core.logger import logger
 
 
-def record_timing(request: Request, name: str, start_time: float) -> None:
-    """Record a completed interval, including a milestone from request entry."""
-    request.state.debug_spans.append(
-        {
-            "name": name,
-            "start_ms": round(
-                (start_time - request.state.debug_timing_start) * 1_000, 2
-            ),
-            "duration_ms": round((time.perf_counter() - start_time) * 1_000, 2),
-        }
-    )
-
-
 class TimingSpan(TypedDict):
     name: str
     start_ms: float
     duration_ms: float
 
 
+class RequestTimingState:
+    __slots__ = ("start_time", "intervals")
+
+    def __init__(self, start_time: float):
+        self.start_time = start_time
+        self.intervals: list[tuple[str, float, float]] = []
+
+    def record(self, name: str, start_time: float) -> None:
+        self.intervals.append((name, start_time, time.perf_counter()))
+
+
+def record_timing(request: Request, name: str, start_time: float) -> None:
+    """Record a completed interval, including a milestone from request entry."""
+    request.state.request_timings.record(name, start_time)
+
+
 def timing_snapshot(request: Request, end_time: float) -> list[TimingSpan]:
-    """Copy completed spans using a common request-relative monotonic origin."""
+    """Format completed spans using a common request-relative monotonic origin."""
+    timings: RequestTimingState = request.state.request_timings
+    origin = timings.start_time
+    spans: list[TimingSpan] = [
+        {
+            "name": name,
+            "start_ms": round((start - origin) * 1_000, 2),
+            "duration_ms": round((end - start) * 1_000, 2),
+        }
+        for name, start, end in timings.intervals
+    ]
+    spans.sort(key=lambda span: span["start_ms"])
     return [
         {
             "name": "total",
             "start_ms": 0.0,
-            "duration_ms": round(
-                (end_time - request.state.debug_timing_start) * 1_000, 2
-            ),
+            "duration_ms": round((end_time - origin) * 1_000, 2),
         },
-        *sorted(
-            (span.copy() for span in request.state.debug_spans),
-            key=lambda span: span["start_ms"],
-        ),
+        *spans,
     ]
 
 
 class RequestDebugTiming:
+    __slots__ = ("name", "request", "start_time", "timings")
+
     def __init__(self, timing_name: str, request: Request):
         self.name = timing_name
         self.request = request
@@ -55,15 +66,17 @@ class RequestDebugTiming:
 
     def __enter__(self):
         self.start_time = time.perf_counter()
-        if not hasattr(self.request.state, "debug_timing_start"):
+        state = self.request.state
+        timings = getattr(state, "request_timings", None)
+        if timings is None:
             # Direct service calls outside middleware use the first span as origin.
-            self.request.state.debug_timing_start = self.start_time
-            self.request.state.debug_spans = []
+            timings = state.request_timings = RequestTimingState(self.start_time)
+        self.timings = timings
         return self
 
     def __exit__(self, exc_type, exc_value, traceback):
         if self.start_time is not None:
-            record_timing(self.request, self.name, self.start_time)
+            self.timings.record(self.name, self.start_time)
 
 
 measure = RequestDebugTiming
@@ -92,8 +105,7 @@ class RequestTimingsMiddleware:
         )
 
         start_time = time.perf_counter()
-        request.state.debug_timing_start = start_time
-        request.state.debug_spans = []
+        request.state.request_timings = RequestTimingState(start_time)
         finished_at: float | None = None
         status_code = 500
         response_start: Message | None = None

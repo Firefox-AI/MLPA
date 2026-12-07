@@ -8,7 +8,7 @@ from pydantic import field_validator
 from mlpa.core.classes import ChatRequest
 from mlpa.core.middleware import register_middleware
 from mlpa.core.request_preprocessing import TimingRequest
-from mlpa.core.request_timings import measure
+from mlpa.core.request_timings import measure, timing_snapshot
 
 
 async def test_upload_and_parsing_are_separate_and_cached(mocker):
@@ -43,7 +43,7 @@ async def test_upload_and_parsing_are_separate_and_cached(mocker):
     assert parsed.model == "test"
     assert await request.json() == data
     assert await request.body() == b'{"model":"test"}'
-    spans = request.state.debug_spans
+    spans = timing_snapshot(request, now[0])[1:]
     assert [span["name"] for span in spans] == [
         "request_body_read",
         "prompt_parsing",
