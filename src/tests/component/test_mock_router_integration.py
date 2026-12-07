@@ -9,6 +9,7 @@ from mlpa.core.config import (
     ERROR_CODE_TOKEN_EXPIRED,
     env,
 )
+from mlpa.core.routers.mock.mock import MOCK_GUEST_TOKEN
 from mlpa.core.routers.mock.scenarios import MOCK_ERRORS
 from mlpa.core.utils import GENERIC_UPSTREAM_ERROR
 from tests.consts import (
@@ -440,6 +441,23 @@ class TestMockErrors:
         )
         assert response.status_code == MOCK_ERRORS[scenario].status
         assert response.json() == {"error": int(scenario)}
+
+    @pytest.mark.parametrize(
+        "method,path",
+        [("get", "/mock/verify/v1/guest"), ("post", "/mock/verify/v1/guest/refresh")],
+    )
+    def test_guest_without_error_returns_fake_token(
+        self, mocked_client_integration, method, path
+    ):
+        response = getattr(mocked_client_integration, method)(path)
+        assert response.status_code == 200
+        assert response.json() == MOCK_GUEST_TOKEN
+
+    def test_negative_after_chunks_rejected(self, mocked_client_integration):
+        response = _mock_chat(
+            mocked_client_integration, "1", stream=True, after_chunks=-1
+        )
+        assert response.status_code == 422
 
 
 def test_mock_errors_disabled_ignores_header(mocked_client_integration, monkeypatch):

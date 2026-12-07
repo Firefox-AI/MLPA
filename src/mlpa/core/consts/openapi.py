@@ -123,11 +123,16 @@ waiting for a real budget limit or outage. Send the `x-mlpa-mock-error` header
 to a mock route and get the same status, body and headers as the real
 endpoint.
 
-| Real endpoint |
-|---|
-| `POST /v1/chat/completions` |
-| `GET /verify/v1/guest` |
-| `POST /verify/v1/guest/refresh` |
+| Real endpoint | Mock endpoint |
+|---|---|
+| `POST /v1/chat/completions` | `POST /mock/chat/completions` |
+| `GET /verify/v1/guest` | `GET /mock/verify/v1/guest` |
+| `POST /verify/v1/guest/refresh` | `POST /mock/verify/v1/guest/refresh` |
+
+Without an error the guest mock routes answer
+`{"access_token": "mock-guest-token", "token_type": "Bearer"}`. It's a fake
+token, it doesn't touch the guest cap or metrics and real auth rejects it. For
+upstream scenarios on chat, use a real token from `GET /verify/v1/guest`.
 
 Mock errors work only with `MLPA_MOCK_ERRORS_ENABLED=true` (dev and stage).
 It's off by default and in prod. With the flag off MLPA ignores both headers
@@ -228,7 +233,7 @@ no mock for them.
 `POST /mock/chat/completions` answers 400 with
 `{"error": "Unknown mock scenario, use one of: [...]"}` and the full list.
 The guest mock routes ignore unknown scenarios and upstream scenarios, and
-answer normally.
+answer the fake token.
 
 ### Examples
 

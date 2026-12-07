@@ -11,7 +11,6 @@ from mlpa.core.auth.authorize import authorize_chat_request
 from mlpa.core.classes import AuthorizedChatRequest, ChatRequest
 from mlpa.core.config import ERROR_RESPONSES, env
 from mlpa.core.metrics import get_or_create_user_for_inference
-from mlpa.core.routers.guest.guest import get_guest_token, refresh_guest_token
 from mlpa.core.routers.mock.errors import mock_upstream_error, raise_mock_error
 from mlpa.core.utils import get_fxa_client, get_or_create_user
 from tests.consts import MOCK_CHAT_RESPONSE, MOCK_STREAMING_CHUNKS
@@ -86,7 +85,7 @@ async def chat_completion(
     authorized_chat_request: Annotated[
         AuthorizedChatRequest, Depends(authorize_chat_request)
     ],
-    x_mlpa_mock_error_after_chunks: Annotated[int, Header()] = 0,
+    x_mlpa_mock_error_after_chunks: Annotated[int, Header(ge=0)] = 0,
 ):
     user_id = authorized_chat_request.user
     if not user_id:
@@ -118,23 +117,32 @@ async def chat_completion(
     return MOCK_CHAT_RESPONSE
 
 
-# Real guest handlers behind the mock error header.
-router.add_api_route(
+# Fake token so mock guest routes never touch the guest cap or guest metrics.
+MOCK_GUEST_TOKEN = {"access_token": "mock-guest-token", "token_type": "Bearer"}
+MOCK_GUEST_DESCRIPTION = (
+    "Mock of `{}`. Answers a fake token, send `x-mlpa-mock-error` for HTTP "
+    "error scenarios, see Mock errors in the Mock section."
+)
+
+
+@router.get(
     "/verify/v1/guest",
-    get_guest_token,
-    description="Real `GET /verify/v1/guest` handler. Send `x-mlpa-mock-error` for HTTP error scenarios, see Mock errors in the Mock section.",
-    methods=["GET"],
+    description=MOCK_GUEST_DESCRIPTION.format("GET /verify/v1/guest"),
     tags=["Mock"],
     dependencies=[Depends(raise_mock_error)],
 )
-router.add_api_route(
+async def mock_guest_token():
+    return MOCK_GUEST_TOKEN
+
+
+@router.post(
     "/verify/v1/guest/refresh",
-    refresh_guest_token,
-    description="Real `POST /verify/v1/guest/refresh` handler. Send `x-mlpa-mock-error` for HTTP error scenarios, see Mock errors in the Mock section.",
-    methods=["POST"],
+    description=MOCK_GUEST_DESCRIPTION.format("POST /verify/v1/guest/refresh"),
     tags=["Mock"],
     dependencies=[Depends(raise_mock_error)],
 )
+async def mock_refresh_guest_token():
+    return MOCK_GUEST_TOKEN
 
 
 @router.post(
