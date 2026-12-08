@@ -208,7 +208,8 @@ class AppAttestPGService(PGService):
         """Background loop for expire_inactive_claims, cancelled on shutdown.
 
         The first pass always recounts, to repair drift (e.g. from an older
-        image's reconcile). Until it succeeds, admissions use the stored count.
+        image's reconcile). A failed pass can leave the DELETE committed without
+        the recount, so the next pass recounts too.
         """
         recount = True
         while True:
@@ -217,6 +218,7 @@ class AppAttestPGService(PGService):
                 recount = False
             except Exception as e:
                 logger.error(f"Capacity sweep failed: {e!r}")
+                recount = True
             await asyncio.sleep(CAPACITY_SWEEP_INTERVAL_S)
 
     async def admit_managed_base_identity(

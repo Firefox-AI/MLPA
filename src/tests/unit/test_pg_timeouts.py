@@ -143,14 +143,20 @@ async def test_list_users_uses_admin_read_timeout(mocker):
 
 
 async def test_sweep_loop_logs_failure_and_recounts_until_success(mocker):
-    """A failed pass only logs, and the forced recount carries to the next pass."""
+    """A failed pass only logs, and forces a recount on the next pass."""
     service = AppAttestPGService(MagicMock())
     service.expire_inactive_claims = AsyncMock(
-        side_effect=[RuntimeError("statement timeout"), None, None]
+        side_effect=[
+            RuntimeError("statement timeout"),
+            None,
+            RuntimeError("lock timeout"),
+            None,
+            None,
+        ]
     )
     mocker.patch(
         "mlpa.core.services.app_attest_pg_service.asyncio.sleep",
-        AsyncMock(side_effect=[None, None, asyncio.CancelledError()]),
+        AsyncMock(side_effect=[None, None, None, None, asyncio.CancelledError()]),
     )
     log_error = mocker.patch("mlpa.core.services.app_attest_pg_service.logger.error")
 
@@ -159,12 +165,8 @@ async def test_sweep_loop_logs_failure_and_recounts_until_success(mocker):
 
     assert [
         c.kwargs["recount"] for c in service.expire_inactive_claims.await_args_list
-    ] == [
-        True,
-        True,
-        False,
-    ]
-    log_error.assert_called_once()
+    ] == [True, True, False, True, False]
+    assert log_error.call_count == 2
     assert "capacity sweep failed" in log_error.call_args.args[0].lower()
 
 
