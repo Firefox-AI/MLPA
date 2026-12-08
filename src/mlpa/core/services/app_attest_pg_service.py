@@ -19,10 +19,8 @@ CAPACITY_POOLS = {USER_CAPACITY_ID: "user", GUEST_CAPACITY_ID: "guest"}
 # How long /metrics waits for the capacity query. statement_timeout can't fire
 # when the DB stops answering, and a hung /metrics drops every MLPA metric
 CAPACITY_GAUGE_REFRESH_TIMEOUT_S = 1.0
-# A claim's last_seen_at is bumped at most this often per pod, far below the
-# 30d active window, so the hot path rarely writes.
+# A claim's last_seen_at is bumped at most this often per pod.
 CAPACITY_TOUCH_INTERVAL_S = 24 * 3600
-# ponytail: per-pod LRU, a pod seeing more identities a day touches more often
 CAPACITY_TOUCH_CACHE_MAX_SIZE = 100_000
 CAPACITY_SWEEP_INTERVAL_S = 600
 
