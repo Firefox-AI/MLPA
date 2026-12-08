@@ -976,10 +976,10 @@ def capacity_settings(capacity_id: int) -> tuple[bool, int, set[str]]:
 
 
 def capacity_id_for_service_type(service_type: str) -> int | None:
-    """Capacity row a new user of this service type must be admitted to, if any."""
+    """Capacity row that counts users of this service type, if any."""
     for capacity_id in CAPACITY_SETTINGS:
-        enforced, _max, service_types = capacity_settings(capacity_id)
-        if enforced and service_type in service_types:
+        _enforced, _max, service_types = capacity_settings(capacity_id)
+        if service_type in service_types:
             return capacity_id
     return None
 

@@ -142,8 +142,8 @@ async def test_list_users_uses_admin_read_timeout(mocker):
     assert str(env.PG_ADMIN_READ_TIMEOUT_MS) in timeout_calls[0]
 
 
-async def test_sweep_loop_logs_failure_and_recounts_until_success(mocker):
-    """A failed pass only logs, and forces a recount on the next pass."""
+async def test_sweep_loop_logs_failure_and_recounts_first_pass_only(mocker):
+    """A failed pass only logs. The sweep is one statement, so it needs no recount."""
     service = AppAttestPGService(MagicMock())
     service.expire_inactive_claims = AsyncMock(
         side_effect=[
@@ -165,7 +165,7 @@ async def test_sweep_loop_logs_failure_and_recounts_until_success(mocker):
 
     assert [
         c.kwargs["recount"] for c in service.expire_inactive_claims.await_args_list
-    ] == [True, True, False, True, False]
+    ] == [True, False, False, False, False]
     assert log_error.call_count == 2
     assert "capacity sweep failed" in log_error.call_args.args[0].lower()
 

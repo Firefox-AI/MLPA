@@ -30,8 +30,7 @@ Each DB gets its own asyncpg pool, wrapped in a `PGService`
   key (`has_managed_user_rows`).
 - MLPA uses: `user_id`, `budget_id` (which tier the user is on), `blocked`.
 - Touched by: `get_user`, `list_users`, `update_user_budget`, `block_user`,
-  `count_users_by_service_type`, `list_managed_base_identities`,
-  `has_managed_user_rows`.
+  `count_users_by_service_type`, `has_managed_user_rows`.
 
 **`LiteLLM_BudgetTable`** - the budget tiers (one per service type).
 
@@ -65,6 +64,7 @@ Each DB gets its own asyncpg pool, wrapped in a `PGService`
 | `id` | `SMALLINT` PK `CHECK (id = 1)` | singleton, always 1 |
 | `max_identities` | `BIGINT` | the cap (`MLPA_MAX_SIGNED_IN_USERS`) |
 | `current_identities` | `BIGINT` | how many distinct identities are claimed |
+| `last_swept_at` | `TIMESTAMPTZ` | sweep lease, NULL = never swept |
 | `updated_at` | `TIMESTAMPTZ` | |
 
 **`mlpa_user_capacity_identities`** - one row per claimed identity.
@@ -76,10 +76,11 @@ Each DB gets its own asyncpg pool, wrapped in a `PGService`
 
 The caps count active identities (AIPLAT-1815). Each request for an existing
 user bumps the claim's `last_seen_at` (at most once a day per pod, `mark_active`).
-`expire_inactive_claims` runs on startup and every 10 min on each pod. It deletes
-claims with `COALESCE(last_seen_at, created_at)` older than
-`MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS` (30d) and recounts `current_identities`.
-An expired user who comes back takes a slot again, or gets 403 if the cap is full.
+Claims are kept even when the cap is off, so the count is right once it's on.
+`expire_inactive_claims` deletes claims with `COALESCE(last_seen_at, created_at)`
+older than `MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS` (30d) and takes them off
+`current_identities`, see [Capacity sweep](#capacity-sweep). An expired user
+who comes back takes a slot again, or gets 403 if the cap is full.
 
 ## Connection pool
 
@@ -109,7 +110,7 @@ only for the few queries that legitimately need longer.
 | `PG_STATEMENT_TIMEOUT_MS` | 3000 (3s) | pool default, every query unless raised |
 | `PG_IDLE_IN_TX_TIMEOUT_MS` | 10000 (10s) | reaps sessions left idle mid-transaction |
 | `PG_ADMIN_READ_TIMEOUT_MS` | 15000 (15s) | admin reads that full-scan the user table |
-| `PG_MAINTENANCE_STATEMENT_TIMEOUT_MS` | 30000 (30s) | capacity sweep (bulk DELETE + COUNT) |
+| `PG_MAINTENANCE_STATEMENT_TIMEOUT_MS` | 30000 (30s) | capacity sweep (bulk DELETE + decrement, startup recount) |
 | `MLPA_ADMISSION_LOCK_TIMEOUT_MS` | 5000 (5s) | `lock_timeout` for the capacity row `FOR UPDATE` |
 | `PG_COMMAND_TIMEOUT_S` | None | optional asyncpg client-side backstop, off by default |
 
@@ -141,7 +142,7 @@ Two ways:
 |--------|---------|
 | default 3s | challenge + key CRUD, `get_user`, `update_user_budget`, `block_user`, `create_budget` upsert, `has_managed_user_rows` (PK lookup) |
 | admin-read 15s | `list_users` (COUNT(*) + deep OFFSET), `count_users_by_service_type` (GROUP BY `split_part`) |
-| maintenance 30s | `expire_inactive_claims` (bulk DELETE + COUNT, uses `ix_capacity_identities_last_active`) |
+| maintenance 30s | `expire_inactive_claims` (DELETE + decrement, uses `ix_capacity_identities_last_active`; full COUNT only on the startup recount) |
 | admission 8s | `admit_managed_base_identity`, `maybe_release_managed_base_identity_if_no_managed_users` |
 
 The admin-read and maintenance ones all hit the same problem: the `user_id` is
@@ -213,6 +214,63 @@ Prisma-based jobs (LiteLLM's migrations) can't do that - Prisma has no
 `statement_timeout` connection param and doesn't honor `PGOPTIONS` - so they
 inherit the role default with no per-job override available.
 
+## Capacity sweep
+
+`run_capacity_sweeps` runs on every pod and calls `expire_inactive_claims`
+every 10 min (`CAPACITY_SWEEP_INTERVAL_S`). It frees claims not seen within
+`MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS` and keeps `current_identities` in step.
+
+How it works (lease + decrement):
+
+1. Each pod tries to take the lease for each capacity row:
+   `UPDATE mlpa_user_capacity SET last_swept_at = NOW() WHERE id = $1 AND
+   last_swept_at < NOW() - 10 min RETURNING 1`. Only the pod that gets the row
+   back sweeps, the rest skip. So it's one sweep per 10 min for the whole
+   cluster, no matter how many pods run.
+2. The winner runs DELETE and decrement in one statement, a
+   `WITH expired AS (DELETE ... RETURNING 1) UPDATE mlpa_user_capacity SET
+   current_identities = current_identities - (SELECT count(*) FROM expired)`.
+   The DELETE and the decrement commit together, so the counter can't drift.
+   A claim touched meanwhile no longer matches the DELETE, and a claim released
+   meanwhile isn't counted twice.
+3. The first pass after startup also runs a full `COUNT(*)` to repair drift,
+   only if that pod wins the lease. A rollout of many pods recounts about once.
+
+The lease is taken in its own statement, before the sweep. If the sweep then
+fails, nobody sweeps until the lease is free again (10 min). That's fine, the
+sweep is atomic, so a failed pass leaves nothing half done.
+
+### Why not a simpler sweep
+
+We benchmarked 3 versions against a local Postgres 17 (Docker on a laptop) with
+50 simulated pods, time sped up 60x (600s interval -> 10s, 30d window -> 12h)
+so each pass finds about as many expired claims as in prod, and new users
+signing up at the same time:
+
+- **naive**: every pod, every pass, DELETEs expired claims and, if it deleted
+  any, recounts with a full `COUNT(*)` while holding the capacity row lock that
+  signups need. With 50 pods that's a DELETE every ~12s, and the COUNT runs on
+  most passes and gets slower as users grow.
+- **lease**: the lease from step 1, then the naive pass. One sweep per 10 min,
+  but that one `COUNT(*)` still grows with users.
+- **lease + decrement**: what MLPA runs, steps 1 and 2.
+
+| Variant | Claims | DB ms / 10 min | Full COUNTs / 10 min | Slowest sweep stmt | Signup p99 |
+|---|---|---|---|---|---|
+| naive | 100k | 204 | 18.0 | 50.6 ms | 14.3 ms |
+| lease | 100k | 58 | 0.8 | 10.3 ms | 13.9 ms |
+| lease + decrement | 100k | 68 | 0 | 14.8 ms | 20.2 ms |
+| naive | 1M | 1922 | 39.5 | 84.1 ms | 52.7 ms |
+| lease | 1M | 122 | 1.0 | 59.7 ms | 20.3 ms |
+| lease + decrement | 1M | 69 | 0 | 6.5 ms | 21.5 ms |
+
+At 1M claims naive uses ~28x more DB time than lease + decrement, and its
+signup p99 is ~2.5x higher because the COUNT holds the row lock. Lease + decrement
+stays flat as users grow, its cost depends on how many claims expire, not on
+how many exist. All runs ended with the counter equal to the real `count(*)`.
+The ~6 ms signup p99 gap between the two lease versions is noise. Compare the
+versions with each other, the absolute ms on CloudSQL will be different.
+
 ## Migrations
 
 Alembic manages the `app_attest` DB only. LiteLLM manages its own schema.
@@ -223,8 +281,8 @@ uv run alembic downgrade -1      # roll back one
 uv run alembic revision -m "..." # new migration
 ```
 
-The `mlpa_user_capacity*` tables are created by migration, then swept on
-every startup via `ensure_capacity_state()`. Deploy runs
+The `mlpa_user_capacity*` tables are created by migration. `ensure_capacity_state()`
+seeds their rows on startup and `run_capacity_sweeps` sweeps them. Deploy runs
 `scripts/migrate-app-attest-database.sh` with `-x sqlalchemy.url=...`.
 
 ### Schema check on pod startup
@@ -293,6 +351,6 @@ The `lifespan` in `run.py` does two DB things on boot:
 1. `litellm_pg.create_budget()` - upsert all budget tiers from config.
 2. `app_attest_pg.ensure_capacity_state()` - seed the singleton capacity row
    (fatal if it fails, without the row every admission 500s). Then
-   `run_capacity_sweeps` starts in the background: it sweeps inactive claims right
-   away and every 10 min after. The first pass always recounts, later ones only
-   when claims expired. A failed pass only logs, admissions keep the stored count.
+   `run_capacity_sweeps` starts in the background: it tries to sweep right
+   away and every 10 min after, see [Capacity sweep](#capacity-sweep). A failed
+   pass only logs, admissions keep the stored count.

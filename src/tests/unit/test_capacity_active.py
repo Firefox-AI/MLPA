@@ -46,66 +46,76 @@ async def test_mark_active_rejection_is_not_cached(service):
     service.admit_managed_base_identity.assert_awaited_with("u1", USER_CAPACITY_ID)
 
 
-async def test_mark_active_skips_db_when_cap_off(service, mocker):
+async def test_mark_active_touches_when_cap_off(service, mocker):
+    # Claims stay current with the cap off, so the count is right once it's on.
     mocker.patch.object(env, "MLPA_ENFORCE_SIGNIN_CAP", False)
 
     assert await service.mark_active("u1", USER_CAPACITY_ID) is True
 
-    service.pg.execute.assert_not_awaited()
+    service.pg.execute.assert_awaited_once()
 
 
-def _sweep_conn(mocker, deleted: str) -> list[str]:
+def test_touch_ttl_capped_at_half_window(mocker):
+    mocker.patch.object(env, "MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS", 3600)
+    assert AppAttestPGService(MagicMock())._active_claims._ttl_s == 1800
+
+
+def _sweep_conn(mocker, won: dict[int, bool], expired: int = 3) -> list[str]:
     steps: list[str] = []
     conn = MagicMock()
     conn.transaction.return_value.__aenter__ = AsyncMock(return_value=None)
     conn.transaction.return_value.__aexit__ = AsyncMock(return_value=None)
 
+    async def lease(sql, capacity_id, interval_s):
+        assert "last_swept_at" in sql
+        steps.append(f"lease:{capacity_id}")
+        return 1 if won[capacity_id] else None
+
+    async def delete_decrement(sql, capacity_id, window_s):
+        if "DELETE FROM mlpa_user_capacity_identities" not in sql:
+            return None
+        assert "current_identities - (SELECT count(*) FROM expired)" in sql
+        assert window_s == env.MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS
+        steps.append(f"sweep:{capacity_id}")
+        return expired
+
     async def execute(sql, *args):
-        if "DELETE FROM mlpa_user_capacity_identities" in sql:
-            assert args == (args[0], env.MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS)
-            steps.append(f"delete:{args[0]}")
-            return deleted
-        if "UPDATE mlpa_user_capacity\n" in sql:
+        if "COUNT(*)" in sql:
             steps.append(f"recount:{args[0]}")
         return "OK"
 
-    async def fetchrow(sql, *args):
-        steps.append(f"lock:{args[0]}")
-
+    conn.fetchval = AsyncMock(side_effect=delete_decrement)
     conn.execute = AsyncMock(side_effect=execute)
-    conn.fetchrow = AsyncMock(side_effect=fetchrow)
     acquire_cm = MagicMock()
     acquire_cm.__aenter__ = AsyncMock(return_value=conn)
     acquire_cm.__aexit__ = AsyncMock(return_value=None)
     pool = MagicMock()
     pool.acquire.return_value = acquire_cm
+    pool.fetchval = AsyncMock(side_effect=lease)
     mocker.patch.object(PGService, "pool", new=pool)
     return steps
 
 
-async def test_sweep_deletes_by_window_then_recounts_under_lock(mocker, metrics_spy):
-    steps = _sweep_conn(mocker, "DELETE 3")
+async def test_sweep_only_on_lease_win_and_decrements(mocker, metrics_spy):
+    steps = _sweep_conn(mocker, {USER_CAPACITY_ID: True, GUEST_CAPACITY_ID: False})
 
     await AppAttestPGService(MagicMock()).expire_inactive_claims()
 
     assert steps == [
-        f"delete:{USER_CAPACITY_ID}",
-        f"lock:{USER_CAPACITY_ID}",
-        f"recount:{USER_CAPACITY_ID}",
-        f"delete:{GUEST_CAPACITY_ID}",
-        f"lock:{GUEST_CAPACITY_ID}",
-        f"recount:{GUEST_CAPACITY_ID}",
+        f"lease:{USER_CAPACITY_ID}",
+        f"sweep:{USER_CAPACITY_ID}",
+        f"lease:{GUEST_CAPACITY_ID}",
     ]
     assert metrics_spy.value("capacity_claims_expired_total", pool="user") == 3
-    assert metrics_spy.value("capacity_claims_expired_total", pool="guest") == 3
+    assert metrics_spy.value("capacity_claims_expired_total", pool="guest") == 0
 
 
-async def test_sweep_skips_recount_when_nothing_expired(mocker):
-    steps = _sweep_conn(mocker, "DELETE 0")
+async def test_sweep_recounts_only_when_asked(mocker):
+    steps = _sweep_conn(mocker, {USER_CAPACITY_ID: True, GUEST_CAPACITY_ID: True})
     service = AppAttestPGService(MagicMock())
 
     await service.expire_inactive_claims()
-    assert steps == [f"delete:{USER_CAPACITY_ID}", f"delete:{GUEST_CAPACITY_ID}"]
+    assert not [s for s in steps if s.startswith("recount")]
 
     steps.clear()
     await service.expire_inactive_claims(recount=True)

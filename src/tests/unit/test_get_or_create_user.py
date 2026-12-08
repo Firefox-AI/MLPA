@@ -193,15 +193,18 @@ async def test_guest_cap_full_returns_guest_error_code(
     assert exc_info.value.detail == {"error": ERROR_CODE_MAX_GUESTS_REACHED}
 
 
-async def test_guest_cap_off_skips_admission(
+async def test_guest_cap_off_still_claims(
     mock_litellm_pg, mock_app_attest_pg, mock_http_client
 ):
+    # Claims are kept with the cap off, so the count is right once it's on.
     mock_litellm_pg.get_user.side_effect = [None, {"user_id": _GUEST_USER_ID}]
 
     with patch("mlpa.core.utils.env.MLPA_GUEST_SERVICE_TYPES", {"s2s"}):
         await get_or_create_user(_GUEST_USER_ID)
 
-    mock_app_attest_pg.admit_managed_base_identity.assert_not_called()
+    mock_app_attest_pg.admit_managed_base_identity.assert_awaited_once_with(
+        base_identity=_BASE_IDENTITY, capacity_id=GUEST_CAPACITY_ID
+    )
 
 
 def test_overlapping_guest_and_user_service_types_rejected(monkeypatch):

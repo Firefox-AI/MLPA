@@ -19,6 +19,21 @@ def upgrade() -> None:
     # The sweep deletes claims by last activity and recounts per capacity_id.
     # CONCURRENTLY so admissions keep writing claims during the build.
     with op.get_context().autocommit_block():
+        # An interrupted CONCURRENTLY build leaves an INVALID index that
+        # IF NOT EXISTS would skip, so drop it first.
+        invalid = (
+            op.get_bind()
+            .exec_driver_sql(
+                """
+            SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+            WHERE c.relname = 'ix_capacity_identities_last_active'
+              AND NOT i.indisvalid
+            """
+            )
+            .scalar()
+        )
+        if invalid:
+            op.execute("DROP INDEX CONCURRENTLY ix_capacity_identities_last_active")
         op.execute(
             """
             CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_capacity_identities_last_active

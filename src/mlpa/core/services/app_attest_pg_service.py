@@ -19,7 +19,8 @@ CAPACITY_POOLS = {USER_CAPACITY_ID: "user", GUEST_CAPACITY_ID: "guest"}
 # How long /metrics waits for the capacity query. statement_timeout can't fire
 # when the DB stops answering, and a hung /metrics drops every MLPA metric
 CAPACITY_GAUGE_REFRESH_TIMEOUT_S = 1.0
-# A claim's last_seen_at is bumped at most this often per pod.
+# A claim's last_seen_at is bumped at most this often per pod (or half the
+# active window, if shorter).
 CAPACITY_TOUCH_INTERVAL_S = 24 * 3600
 CAPACITY_TOUCH_CACHE_MAX_SIZE = 100_000
 CAPACITY_SWEEP_INTERVAL_S = 600
@@ -32,7 +33,10 @@ class AppAttestPGService(PGService):
         self._capacity_refresh: asyncio.Task | None = None
         self._active_claims: AsyncTTLCache[str, bool] = AsyncTTLCache(
             "capacity_active_claim",
-            ttl_s=CAPACITY_TOUCH_INTERVAL_S,
+            ttl_s=min(
+                CAPACITY_TOUCH_INTERVAL_S,
+                env.MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS // 2,
+            ),
             maxsize=CAPACITY_TOUCH_CACHE_MAX_SIZE,
         )
 
@@ -156,83 +160,98 @@ class AppAttestPGService(PGService):
 
     async def expire_inactive_claims(self, recount: bool = False) -> None:
         """
-        Free claims not seen for MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS, then set
-        current_identities to the remaining claims, for both capacity rows.
+        Free claims not seen for MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS and take
+        them off current_identities, for both capacity rows.
 
-        Admit/release keep the counter in step, so the recount (a COUNT under
-        the capacity row lock) runs only when claims expired, or when asked.
-        Every pod runs this, the capacity row lock serializes the recounts.
+        Every pod calls this, but only the pod that takes the row's lease
+        (last_swept_at older than CAPACITY_SWEEP_INTERVAL_S) sweeps it, so it's
+        one sweep per interval for the whole cluster. The DELETE and the
+        decrement are one statement, so the counter can't drift and no
+        COUNT(*) is needed. recount=True also repairs the counter with a full
+        COUNT, only when this pod wins the lease.
         """
         for capacity_id, pool in CAPACITY_POOLS.items():
-            # The DELETE needs no capacity lock: a claim touched meanwhile no
-            # longer matches, and a racing admit heals on the next touch.
-            async with self.statement_timeout(
-                env.PG_MAINTENANCE_STATEMENT_TIMEOUT_MS
-            ) as conn:
-                status = await conn.execute(
-                    """
-                    DELETE FROM mlpa_user_capacity_identities
-                    WHERE capacity_id = $1
-                      AND COALESCE(last_seen_at, created_at)
-                          < NOW() - make_interval(secs => $2::int)
-                    """,
-                    capacity_id,
-                    env.MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS,
-                )
-            expired = int(status.split()[-1])
-            metrics.capacity_claims_expired_total.labels(pool=pool).inc(expired)
-            if not (expired or recount):
+            won = await self.pool.fetchval(
+                """
+                UPDATE mlpa_user_capacity SET last_swept_at = NOW()
+                WHERE id = $1
+                  AND (last_swept_at IS NULL
+                       OR last_swept_at < NOW() - make_interval(secs => $2::int))
+                RETURNING 1
+                """,
+                capacity_id,
+                CAPACITY_SWEEP_INTERVAL_S,
+            )
+            if not won:
                 continue
             async with self.statement_timeout(
                 env.PG_MAINTENANCE_STATEMENT_TIMEOUT_MS
             ) as conn:
-                # Lock first so the count below sees every committed admission.
-                await conn.fetchrow(
-                    "SELECT 1 FROM mlpa_user_capacity WHERE id = $1 FOR UPDATE",
-                    capacity_id,
-                )
-                await conn.execute(
+                # A claim touched meanwhile no longer matches the DELETE, and
+                # one released meanwhile isn't counted twice: RETURNING only
+                # has the rows this DELETE removed.
+                expired = await conn.fetchval(
                     """
+                    WITH expired AS (
+                        DELETE FROM mlpa_user_capacity_identities
+                        WHERE capacity_id = $1
+                          AND COALESCE(last_seen_at, created_at)
+                              < NOW() - make_interval(secs => $2::int)
+                        RETURNING 1
+                    )
                     UPDATE mlpa_user_capacity
-                    SET current_identities = (
-                            SELECT COUNT(*) FROM mlpa_user_capacity_identities
-                            WHERE capacity_id = $1
+                    SET current_identities = GREATEST(
+                            current_identities - (SELECT count(*) FROM expired), 0
                         ),
                         updated_at = NOW()
                     WHERE id = $1
+                    RETURNING (SELECT count(*) FROM expired)
                     """,
                     capacity_id,
+                    env.MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS,
                 )
+                if recount:
+                    await conn.execute(
+                        """
+                        UPDATE mlpa_user_capacity
+                        SET current_identities = (
+                                SELECT COUNT(*) FROM mlpa_user_capacity_identities
+                                WHERE capacity_id = $1
+                            ),
+                            updated_at = NOW()
+                        WHERE id = $1
+                        """,
+                        capacity_id,
+                    )
+            metrics.capacity_claims_expired_total.labels(pool=pool).inc(expired or 0)
 
     async def run_capacity_sweeps(self) -> None:
         """Background loop for expire_inactive_claims, cancelled on shutdown.
 
-        The first pass always recounts, to repair drift (e.g. from an older
-        image's reconcile). A failed pass can leave the DELETE committed without
-        the recount, so the next pass recounts too.
+        The first pass also recounts, to repair drift (e.g. from an older
+        image's reconcile). It only runs if this pod wins the lease, so a
+        rollout of many pods recounts about once, not once per pod.
         """
         recount = True
         while True:
             try:
                 await self.expire_inactive_claims(recount=recount)
-                recount = False
             except Exception as e:
                 logger.error(f"Capacity sweep failed: {e!r}")
-                recount = True
+            recount = False
             await asyncio.sleep(CAPACITY_SWEEP_INTERVAL_S)
 
     async def admit_managed_base_identity(
         self, base_identity: str, capacity_id: int = USER_CAPACITY_ID
     ) -> tuple[bool, bool]:
         """
-        Admit a cap-managed base identity into the given capacity row.
+        Admit a cap-managed base identity into the given capacity row. Claims
+        are kept even when the cap is off, so the count is right once it's on.
 
         Returns:
           (admitted, newly_claimed)
         """
         enforced, _max, _types = capacity_settings(capacity_id)
-        if not enforced:
-            return True, False
 
         async with self.admission_transaction() as conn:
             capacity_row = await conn.fetchrow(
@@ -250,21 +269,22 @@ class AppAttestPGService(PGService):
                     detail="Capacity state not initialized",
                 )
 
-            already_claimed = await conn.fetchval(
+            # Bump last_seen_at so the sweep doesn't free a claim we admit on.
+            already_claimed = await conn.execute(
                 """
-                SELECT 1
-                FROM mlpa_user_capacity_identities
+                UPDATE mlpa_user_capacity_identities
+                SET last_seen_at = NOW()
                 WHERE base_identity = $1 AND capacity_id = $2
                 """,
                 base_identity,
                 capacity_id,
             )
-            if already_claimed:
+            if already_claimed != "UPDATE 0":
                 return True, False
 
             max_identities = int(capacity_row["max_identities"])
             current_identities = int(capacity_row["current_identities"])
-            if current_identities >= max_identities:
+            if enforced and current_identities >= max_identities:
                 return False, False
 
             await conn.execute(
@@ -293,10 +313,7 @@ class AppAttestPGService(PGService):
         Release a claim if the base identity has no cap-managed LiteLLM end-user
         rows (blocked rows still count — delete/unblock+delete in LiteLLM to release).
         """
-        enforced, _max, service_types = capacity_settings(capacity_id)
-        if not enforced:
-            return
-
+        _enforced, _max, service_types = capacity_settings(capacity_id)
         managed_service_types = list(service_types)
 
         # Read the litellm state before opening the app_attest transaction (same
@@ -358,11 +375,8 @@ class AppAttestPGService(PGService):
         last_seen_at, or claim a slot again when the sweep freed it.
 
         Returns False when the claim is gone and the cap is full. Bumps at most
-        once per CAPACITY_TOUCH_INTERVAL_S per pod.
+        once per touch interval per pod.
         """
-        enforced, _max, _types = capacity_settings(capacity_id)
-        if not enforced:
-            return True
         # A rejection loads None, which is not cached, so the next request
         # retries in case a slot freed up.
         return bool(

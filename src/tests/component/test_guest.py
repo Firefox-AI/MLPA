@@ -220,3 +220,12 @@ def test_guest_token_401_on_chat(mocked_client_integration, make_token, expected
     )
     assert response.status_code == 401
     assert response.json() == expected_body
+
+
+def test_refresh_fails_open_on_db_error(mocked_client_integration, mocker):
+    mocker.patch(
+        "mlpa.core.routers.guest.guest.app_attest_pg.mark_active",
+        side_effect=ConnectionError("db down"),
+    )
+
+    assert _refresh(mocked_client_integration, _guest_token()).status_code == 200
