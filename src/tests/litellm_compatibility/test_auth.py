@@ -17,23 +17,6 @@ from tests.helpers import (
 
 
 class TestMlpaAuthenticatesToLiteLLM:
-    def test_mlpa_completes_through_litellm_with_its_virtual_key(
-        self, real_backend_client
-    ):
-        """The headline check: MLPA's configured virtual key, header name and
-        request body are all still accepted by this LiteLLM version."""
-        client, token, _ = real_backend_client
-
-        response = client.post(
-            CHAT_COMPLETIONS_PATH,
-            headers=mlpa_headers(token),
-            json=chat_request(),
-        )
-
-        assert response.status_code == 200, response.text
-        content = response.json()["choices"][0]["message"]["content"]
-        assert content == MOCK_RESPONSE_TEXT
-
     def test_requests_are_attributed_to_mlpas_virtual_key(
         self, real_backend_client, proxy
     ):

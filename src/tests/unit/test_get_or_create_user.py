@@ -112,10 +112,14 @@ async def test_new_user_creation_fails_no_slot_to_release(
     mock_litellm_pg.get_user.side_effect = [None, None]
     mock_app_attest_pg.admit_managed_base_identity.return_value = (True, False)
 
-    with pytest.raises(HTTPException) as exc:
-        await get_or_create_user(_USER_ID)
+    with patch("mlpa.core.utils.env.MLPA_ENFORCE_SIGNIN_CAP", True):
+        with pytest.raises(HTTPException) as exc:
+            await get_or_create_user(_USER_ID)
 
     assert exc.value.status_code == 500
+    mock_app_attest_pg.admit_managed_base_identity.assert_awaited_once_with(
+        base_identity=_BASE_IDENTITY, capacity_id=USER_CAPACITY_ID
+    )
     mock_app_attest_pg.maybe_release_managed_base_identity_if_no_managed_users.assert_not_called()
 
 

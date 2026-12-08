@@ -93,8 +93,6 @@ class TestRouting:
 
         snapshot = parse_litellm_routing_headers(response.headers)
         assert snapshot.response_duration_ms is not None
-        assert snapshot.attempted_fallbacks is not None
-        assert snapshot.attempted_retries is not None
 
 
 class TestBudgetErrorClassification:

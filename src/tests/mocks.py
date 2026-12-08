@@ -17,8 +17,6 @@ from mlpa.core.config import (
     env,
 )
 from mlpa.core.logger import logger
-from mlpa.core.routers.appattest.appattest import validate_challenge
-from mlpa.core.utils import b64decode_safe, parse_app_attest_jwt
 from tests.consts import (
     MOCK_FXA_USER_DATA,
     MOCK_JWKS_RESPONSE,
@@ -64,18 +62,6 @@ async def mock_verify_assert(
 ):
     # TODO: implement
     return {"status": "success"}
-
-
-async def mock_app_attest_auth(app_attest_jwt: str):
-    app_attest_request = parse_app_attest_jwt(app_attest_jwt, "attest")
-    if app_attest_request.key_id_b64 == "invalid_key":
-        raise HTTPException(status_code=401, detail="Invalid key")
-    challenge = b64decode_safe(
-        app_attest_request.challenge_b64, "challenge_b64"
-    ).decode()
-    if not await validate_challenge(challenge, app_attest_request.key_id_b64):
-        raise HTTPException(status_code=401, detail="Invalid or expired challenge")
-    return {"username": "testuser"}
 
 
 async def mock_get_or_create_user(mock_litellm_pg, mock_app_attest_pg, user_id: str):
@@ -279,10 +265,6 @@ class MockLiteLLMPGService:
         logger.debug(
             f"mock block_user called with user_id: {user_id}, blocked: {blocked}",
         )
-        if user_id not in self.users:
-            from fastapi import HTTPException
-
-            raise HTTPException(status_code=404, detail="User not found")
         self.users[user_id]["blocked"] = blocked
         return self.users[user_id]
 
@@ -291,10 +273,6 @@ class MockLiteLLMPGService:
         logger.debug(
             f"mock update_user_budget called with user_id: {user_id}, budget_id: {budget_id}",
         )
-        if user_id not in self.users:
-            from fastapi import HTTPException
-
-            raise HTTPException(status_code=404, detail="User not found")
         self.users[user_id]["budget_id"] = budget_id
         return self.users[user_id]
 
@@ -311,23 +289,6 @@ class MockLiteLLMPGService:
             "total": total,
             "limit": limit,
             "offset": offset,
-        }
-
-    async def count_users_by_service_type(self) -> dict:
-        """Mock count_users_by_service_type grouped by service_type."""
-        service_type_counts: dict[str, int] = {}
-        for user_id in self.users.keys():
-            service_type = user_id.split(":")[1] if ":" in user_id else ""
-            if not service_type:
-                continue
-            service_type_counts[service_type] = (
-                service_type_counts.get(service_type, 0) + 1
-            )
-
-        total_users = sum(service_type_counts.values())
-        return {
-            "service_type_counts": service_type_counts,
-            "total_users": total_users,
         }
 
 
@@ -375,19 +336,3 @@ class MockFxAClientForMockRouter:
 
         self._verify_jwt_token = MagicMock()
         self._verify_jwt_token.return_value = MOCK_FXA_USER_DATA
-
-    def set_jwt_verification_result(self, result):
-        """Set the result that _verify_jwt_token should return."""
-        self._verify_jwt_token.return_value = result
-
-    def set_jwt_verification_exception(self, exception):
-        """Set an exception that _verify_jwt_token should raise."""
-        self._verify_jwt_token.side_effect = exception
-
-    def set_jwks_response(self, response):
-        """Set the JWKS response that apiclient.get should return."""
-        self.apiclient.get.return_value = response
-
-    def set_api_exception(self, exception):
-        """Set an exception that apiclient.get should raise."""
-        self.apiclient.get.side_effect = exception

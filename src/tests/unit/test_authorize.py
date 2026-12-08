@@ -51,6 +51,7 @@ async def test_authorize_chat_request_returns_authorized_chat_request(mocker):
     assert result.service_type == "ai"
     assert result.purpose == "chat"
     assert result.messages == [{"role": "user", "content": "hello"}]
+    assert result.client_country == ""
 
 
 @pytest.mark.parametrize(
@@ -126,26 +127,6 @@ async def test_authorize_filter_request_returns_authorized_filter_request(mocker
     assert result.user == "user-789"
     assert result.items == ["email me at jane@example.com"]
     fxa_auth_mock.assert_awaited_once_with("Bearer token")
-
-
-async def test_authorize_chat_request_missing_geo_header_defaults_to_empty(mocker):
-    mocker.patch.object(
-        authorize_module,
-        "fxa_auth",
-        mocker.AsyncMock(return_value={"user": "user-123"}),
-    )
-
-    result = await authorize_module.authorize_chat_request(
-        request=_make_request("/v1/chat/completions"),
-        chat_request=ChatRequest(
-            model="mistral-small-2603", messages=[{"role": "user", "content": "hello"}]
-        ),
-        authorization="Bearer token",
-        service_type=authorize_module.ServiceType.ai,
-        purpose="chat",
-    )
-
-    assert result.client_country == ""
 
 
 def test_search_request_rejects_too_many_results():

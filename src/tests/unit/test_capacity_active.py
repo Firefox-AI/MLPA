@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -12,6 +13,7 @@ from mlpa.core.config import (
     env,
 )
 from mlpa.core.services.app_attest_pg_service import AppAttestPGService
+from mlpa.core.services.pg_service import PGService
 
 
 @pytest.fixture
@@ -97,3 +99,45 @@ async def test_mark_active_touches_with_unlimited_statement_timeout(service, moc
 
     assert await service.mark_active("u1", USER_CAPACITY_ID) is True
     service.pg.execute.assert_awaited_once()
+
+
+async def test_signup_cap_status_reads_both_capacity_rows(mocker):
+    mocker.patch.object(env, "MLPA_ENFORCE_SIGNIN_CAP", True)
+    mocker.patch.object(env, "MLPA_ENFORCE_GUEST_CAP", False)
+    mocker.patch.object(env, "MLPA_CAPPED_SERVICE_TYPES", {"memories", "ai"})
+    mocker.patch.object(env, "MLPA_GUEST_SERVICE_TYPES", {"s2s"})
+    updated_at = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    pool = MagicMock()
+    pool.fetch = AsyncMock(
+        return_value=[
+            {
+                "id": USER_CAPACITY_ID,
+                "max_identities": 100,
+                "current_identities": 40,
+                "updated_at": updated_at,
+            },
+            {
+                "id": GUEST_CAPACITY_ID,
+                "max_identities": 50,
+                "current_identities": 7,
+                "updated_at": updated_at,
+            },
+        ]
+    )
+    mocker.patch.object(PGService, "pool", new=pool)
+
+    status = await AppAttestPGService(MagicMock()).get_signup_cap_status()
+
+    assert status == {
+        "enforce_signin_cap": True,
+        "capped_service_types": ["ai", "memories"],
+        "max_signed_in_users": 100,
+        "current_managed_identities": 40,
+        "slots_remaining": 60,
+        "capacity_updated_at": updated_at.isoformat(),
+        "capacity_row_missing": False,
+        "enforce_guest_cap": False,
+        "guest_service_types": ["s2s"],
+        "max_guests": 50,
+        "current_guests": 7,
+    }

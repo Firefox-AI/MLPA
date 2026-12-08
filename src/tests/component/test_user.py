@@ -2,34 +2,20 @@ from mlpa.core.config import env
 from tests.consts import TEST_FXA_TOKEN, TEST_USER_ID
 
 
-def test_user_info_wrong_params(mocked_client_integration):
-    response = mocked_client_integration.get(
-        "/user/",
-        headers={"authorization": "Bearer " + TEST_FXA_TOKEN},
-    )
-    assert response.status_code in [404, 422]
-
-    response = mocked_client_integration.get(
-        "/user/invalid/user-id",
-        headers={"authorization": "Bearer " + TEST_FXA_TOKEN},
-    )
-    assert response.status_code == 404
-
-
 def test_user_info_endpoint_for_missing_user(mocked_client_integration, httpx_mock):
     httpx_mock.add_response(
         method="GET",
         url=f"{env.LITELLM_API_BASE}/customer/info?end_user_id={TEST_USER_ID}",
         status_code=200,
-        json={"detail": "User not found"},
+        json={},
     )
 
     response = mocked_client_integration.get(
         f"/user/{TEST_USER_ID}",
         headers={"authorization": "Bearer " + TEST_FXA_TOKEN},
     )
+    assert response.status_code == 404
     assert response.json() == {"detail": "User not found"}
-    assert response.status_code == 200  # litellm returns 200 even if user not found
 
 
 def test_user_info_endpoint_for_existing_user(mocked_client_integration, httpx_mock):

@@ -546,7 +546,7 @@ def test_filter_rejects_missing_items(mocked_client_integration):
     assert response.status_code == 422
 
 
-def test_filter_rejects_invalid_fxa_auth(mocked_client_integration, mocker):
+def test_filter_disabled_check_runs_before_auth(mocked_client_integration, mocker):
     mocker.patch.object(env, "PRIVACY_FILTER_ENABLED", False)
     response = mocked_client_integration.post(
         "/privacy-filter/",
@@ -554,7 +554,8 @@ def test_filter_rejects_invalid_fxa_auth(mocked_client_integration, mocker):
         json={"items": ["email me at jane@example.com"]},
     )
 
-    assert response.status_code == 503  # privacy filter is disabled
+    assert response.status_code == 503
+    assert response.json() == {"error": "Privacy Filter is disabled."}
 
 
 def test_filter_rejects_invalid_fxa_auth_when_enabled(
