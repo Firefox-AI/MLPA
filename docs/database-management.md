@@ -74,8 +74,12 @@ Each DB gets its own asyncpg pool, wrapped in a `PGService`
 | `base_identity` | `TEXT` PK | the `{base_identity}` part of `user_id` |
 | `created_at` | `TIMESTAMPTZ` | |
 
-The two capacity tables are reconciled from `LiteLLM_EndUserTable` on startup
-(`ensure_capacity_state()`), so they don't drift from the real user base.
+The caps count active identities (AIPLAT-1815). Each request for an existing
+user bumps the claim's `last_seen_at` (at most once a day per pod, `mark_active`).
+`expire_inactive_claims` runs on startup and every 10 min on each pod. It deletes
+claims with `COALESCE(last_seen_at, created_at)` older than
+`MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS` (30d) and recounts `current_identities`.
+An expired user who comes back takes a slot again, or gets 403 if the cap is full.
 
 ## Connection pool
 
@@ -105,7 +109,7 @@ only for the few queries that legitimately need longer.
 | `PG_STATEMENT_TIMEOUT_MS` | 3000 (3s) | pool default, every query unless raised |
 | `PG_IDLE_IN_TX_TIMEOUT_MS` | 10000 (10s) | reaps sessions left idle mid-transaction |
 | `PG_ADMIN_READ_TIMEOUT_MS` | 15000 (15s) | admin reads that full-scan the user table |
-| `PG_MAINTENANCE_STATEMENT_TIMEOUT_MS` | 30000 (30s) | startup reconciliation (bigger scans) |
+| `PG_MAINTENANCE_STATEMENT_TIMEOUT_MS` | 30000 (30s) | capacity sweep (bulk DELETE + COUNT) |
 | `MLPA_ADMISSION_LOCK_TIMEOUT_MS` | 5000 (5s) | `lock_timeout` for the capacity row `FOR UPDATE` |
 | `PG_COMMAND_TIMEOUT_S` | None | optional asyncpg client-side backstop, off by default |
 
@@ -137,7 +141,7 @@ Two ways:
 |--------|---------|
 | default 3s | challenge + key CRUD, `get_user`, `update_user_budget`, `block_user`, `create_budget` upsert, `has_managed_user_rows` (PK lookup) |
 | admin-read 15s | `list_users` (COUNT(*) + deep OFFSET), `count_users_by_service_type` (GROUP BY `split_part`) |
-| maintenance 30s | `list_managed_base_identities` (DISTINCT scan), `_reconcile_capacity_claims` (bulk DELETE + INSERT) |
+| maintenance 30s | `expire_inactive_claims` (bulk DELETE + COUNT, uses `ix_capacity_identities_last_active`) |
 | admission 8s | `admit_managed_base_identity`, `maybe_release_managed_base_identity_if_no_managed_users` |
 
 The admin-read and maintenance ones all hit the same problem: the `user_id` is
@@ -163,12 +167,12 @@ Two per-pod caches (`src/mlpa/core/ttl_cache.py`). Set a TTL to 0 to turn one of
 
 ### Cross-pool read ordering
 
-The capacity reconcile and release paths read from the litellm pool and then open
+The capacity release path reads from the litellm pool and then opens
 a transaction on the app_attest pool. That read always happens BEFORE the
 app_attest transaction opens. If you did it inside, the app_attest session would
 sit idle-in-transaction across the cross-pool `await`, and the idle-in-tx reaper
 could kill it (aborting the work and leaking a capacity claim). See
-`_reconcile_capacity_claims` and `maybe_release_managed_base_identity_if_no_managed_users`.
+`maybe_release_managed_base_identity_if_no_managed_users`.
 
 ### Client-side backstop
 
@@ -219,7 +223,7 @@ uv run alembic downgrade -1      # roll back one
 uv run alembic revision -m "..." # new migration
 ```
 
-The `mlpa_user_capacity*` tables are created by migration, then reconciled on
+The `mlpa_user_capacity*` tables are created by migration, then swept on
 every startup via `ensure_capacity_state()`. Deploy runs
 `scripts/migrate-app-attest-database.sh` with `-x sqlalchemy.url=...`.
 
@@ -288,6 +292,6 @@ The `lifespan` in `run.py` does two DB things on boot:
 
 1. `litellm_pg.create_budget()` - upsert all budget tiers from config.
 2. `app_attest_pg.ensure_capacity_state()` - seed the singleton capacity row
-   (fatal if it fails, without the row every admission 500s), then reconcile the
-   claim table (best-effort, if it fails the row keeps a stale count and
-   admissions still work).
+   (fatal if it fails, without the row every admission 500s), then sweep inactive
+   claims (best-effort, if it fails the row keeps a stale count and admissions
+   still work). After that `run_capacity_sweeps` repeats the sweep every 10 min.

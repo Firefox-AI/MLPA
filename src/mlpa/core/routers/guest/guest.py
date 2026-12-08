@@ -247,14 +247,7 @@ async def refresh_guest_token(authorization: str = Header("")):
         )
 
     sub = payload["sub"]
-    admitted = True
-    if not await app_attest_pg.touch_guest_claim(sub):
-        # Infra cleanup frees claims idle for a token TTL, but refresh can
-        # bring the guest back later. Claim again so the cap counts it.
-        admitted, _ = await app_attest_pg.admit_managed_base_identity(
-            sub, GUEST_CAPACITY_ID
-        )
-    if not admitted:
+    if not await app_attest_pg.mark_active(sub, GUEST_CAPACITY_ID):
         raise HTTPException(
             status_code=403, detail={"error": ERROR_CODE_MAX_GUESTS_REACHED}
         )

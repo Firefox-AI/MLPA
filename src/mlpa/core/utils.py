@@ -197,6 +197,17 @@ def clamp_request_method(method: str) -> str:
     return normalized if normalized in KNOWN_HTTP_METHODS else "INVALID"
 
 
+def _capacity_full(capacity_id: int) -> HTTPException:
+    return HTTPException(
+        status_code=403,
+        detail={
+            "error": ERROR_CODE_MAX_GUESTS_REACHED
+            if capacity_id == GUEST_CAPACITY_ID
+            else ERROR_CODE_MAX_USERS_REACHED
+        },
+    )
+
+
 async def get_or_create_user(user_id: str):
     """Returns user info from LiteLLM, creating the user if they don't exist.
     Args:
@@ -229,14 +240,7 @@ async def get_or_create_user(user_id: str):
                     base_identity=base_identity, capacity_id=capacity_id
                 )
                 if not admitted:
-                    raise HTTPException(
-                        status_code=403,
-                        detail={
-                            "error": ERROR_CODE_MAX_GUESTS_REACHED
-                            if capacity_id == GUEST_CAPACITY_ID
-                            else ERROR_CODE_MAX_USERS_REACHED
-                        },
-                    )
+                    raise _capacity_full(capacity_id)
                 if newly_claimed:
                     claimed_capacity_id = capacity_id
 
@@ -265,6 +269,16 @@ async def get_or_create_user(user_id: str):
                 metrics.users_created_total.labels(service_type=service_type).inc()
             return [created_user, True]
 
+        if capacity_id is not None:
+            try:
+                active = await app_attest_pg.mark_active(base_identity, capacity_id)
+            except Exception as e:
+                # Fail open: an app_attest DB hiccup shouldn't break users who
+                # already have a slot. The next request retries the touch.
+                logger.warning(f"Capacity touch failed for {base_identity}: {e!r}")
+                active = True
+            if not active:
+                raise _capacity_full(capacity_id)
         return [db_user, False]
     except HTTPException:
         raise

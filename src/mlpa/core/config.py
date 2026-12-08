@@ -41,13 +41,14 @@ class Env(BaseSettings):
     # Example: `ai` and `memories` are coupled; `s2s`/`s2s-android` can bypass.
     MLPA_CAPPED_SERVICE_TYPES: set[str] = {"ai", "memories", "convo-starters"}
     MLPA_ADMISSION_LOCK_TIMEOUT_MS: int = 5000
+    # Both caps count active identities, not all-time ones. Each request bumps
+    # the claim's last_seen_at (at most once a day per pod), and a sweep frees
+    # claims not seen for this long. Beta limit is 10% of Firefox average DAU,
+    # a 30d window counts more than DAU so it stays below that.
+    MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS: int = 30 * 24 * 3600
 
     # Guest capacity gate (AIPLAT-1447): same admission as above, own counter
-    # (mlpa_user_capacity row 2). Infra deletes guest claims (capacity_id = 2)
-    # with COALESCE(last_seen_at, created_at) older than the token TTL, and must
-    # then set row 2's current_identities to the remaining COUNT(*), otherwise
-    # slots only free up on MLPA restart. Refresh bumps last_seen_at, or admits
-    # the guest again when its claim was already cleaned up.
+    # (mlpa_user_capacity row 2). Refresh also counts as activity.
     # Turn MLPA_ENFORCE_GUEST_CAP on only after every pod runs this image, and
     # off before rolling back: older images' reconcile deletes all claims,
     # guest ones included, and never recounts row 2.
@@ -880,7 +881,7 @@ class Env(BaseSettings):
     # Reaps sessions left idle mid-transaction (releasing their locks). Keep this
     # >= statement_timeout, since a transaction can legitimately span round-trips.
     PG_IDLE_IN_TX_TIMEOUT_MS: int = 10000
-    # Raised budget for heavy startup reconciliation, applied per-transaction via SET LOCAL.
+    # Raised budget for the capacity sweep (bulk DELETE + COUNT), applied per-transaction via SET LOCAL.
     PG_MAINTENANCE_STATEMENT_TIMEOUT_MS: int = 30000
     # Raised budget for admin reads that full-scan the user table (listing, counts).
     PG_ADMIN_READ_TIMEOUT_MS: int = 15000

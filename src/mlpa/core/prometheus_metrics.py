@@ -196,6 +196,7 @@ class PrometheusMetrics:
     capacity_current_identities: Gauge
     capacity_max_identities: Gauge
     capacity_enforced: Gauge
+    capacity_claims_expired_total: Counter
     guest_enabled: Gauge
     guest_tokens_issued_total: Counter
     guest_refresh_too_old_total: Counter
@@ -368,6 +369,12 @@ def build_metrics(registry: CollectorRegistry = REGISTRY) -> PrometheusMetrics:
         capacity_enforced=Gauge(
             "mlpa_capacity_enforced",
             "1 when the capacity gate is enforced (pool=user|guest), else 0.",
+            ["pool"],
+            registry=registry,
+        ),
+        capacity_claims_expired_total=Counter(
+            "mlpa_capacity_claims_expired_total",
+            "Capacity slots freed by the sweep because the identity was inactive for MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS (pool=user|guest).",
             ["pool"],
             registry=registry,
         ),

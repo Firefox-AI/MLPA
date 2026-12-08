@@ -140,148 +140,59 @@ async def test_list_users_uses_admin_read_timeout(mocker):
     assert str(env.PG_ADMIN_READ_TIMEOUT_MS) in timeout_calls[0]
 
 
-async def test_list_managed_base_identities_uses_maintenance_timeout(mocker):
-    """The heavy reconciliation read runs under the maintenance timeout, not the 3s default."""
-    from mlpa.core.services.litellm_pg_service import LiteLLMPGService
-
+async def test_ensure_capacity_state_sweeps_under_maintenance_timeout(mocker):
+    """The startup sweep lifts the tight pool timeout via SET LOCAL."""
     conn = _mock_maintenance_conn()
+    conn.execute = AsyncMock(return_value="DELETE 0")
     mocker.patch.object(PGService, "pool", new=_mock_pool(conn))
 
-    service = LiteLLMPGService()
-    await service.list_managed_base_identities(["ai"])
+    await AppAttestPGService(MagicMock()).ensure_capacity_state()
 
     timeout_calls = _set_local_calls(conn, "statement_timeout")
-    assert timeout_calls
+    assert timeout_calls, "expected a SET LOCAL statement_timeout in the sweep"
     assert str(env.PG_MAINTENANCE_STATEMENT_TIMEOUT_MS) in timeout_calls[0]
-    conn.fetch.assert_awaited_once()
-
-
-async def test_ensure_capacity_state_reads_identities_before_reconcile_transaction(
-    mocker,
-):
-    """The cross-pool litellm read must land after the self-contained seed
-    transaction and before the claim rebuild (DELETE), so no session ever sits
-    idle-in-transaction across the cross-pool await."""
-    order: list[str] = []
-
-    litellm_pg = MagicMock()
-
-    async def _list(*_args, **_kwargs):
-        order.append("read")
-        return []
-
-    litellm_pg.list_managed_base_identities = _list
-
-    conn = _mock_maintenance_conn()
-
-    async def _execute(sql, *_args, **_kwargs):
-        order.append(f"exec:{sql.strip()}")
-
-    conn.execute = AsyncMock(side_effect=_execute)
-    mocker.patch.object(PGService, "pool", new=_mock_pool(conn))
-
-    service = AppAttestPGService(litellm_pg)
-    await service.ensure_capacity_state()
-
-    assert order.count("read") == 1
-    read_idx = order.index("read")
-
-    # The claim rebuild (DELETE) must come strictly after the cross-pool read.
-    delete_idx = next(
-        i for i, step in enumerate(order) if step.startswith("exec:DELETE")
-    )
-    assert read_idx < delete_idx
-
-    # The seed commits in its own transaction before the read.
     assert any(
-        step.startswith("exec:INSERT INTO mlpa_user_capacity ") for step in order
+        "DELETE FROM mlpa_user_capacity_identities" in call.args[0]
+        for call in conn.execute.call_args_list
     )
 
 
-async def test_ensure_capacity_state_raises_maintenance_timeout(mocker):
-    """Reconciliation lifts the tight pool timeout via SET LOCAL for its transaction."""
-    litellm_pg = MagicMock()
-    litellm_pg.list_managed_base_identities = AsyncMock(return_value=[])
-
-    service = AppAttestPGService(litellm_pg)
-
-    conn = MagicMock()
-    conn.execute = AsyncMock()
-    conn.executemany = AsyncMock()
-    conn.fetchrow = AsyncMock(return_value={"?column?": 1})
-    conn.fetchval = AsyncMock(return_value=0)
-
-    # async context managers for pool.acquire() and conn.transaction()
-    conn.transaction.return_value.__aenter__ = AsyncMock(return_value=None)
-    conn.transaction.return_value.__aexit__ = AsyncMock(return_value=None)
-
-    acquire_cm = MagicMock()
-    acquire_cm.__aenter__ = AsyncMock(return_value=conn)
-    acquire_cm.__aexit__ = AsyncMock(return_value=None)
-
-    pool = MagicMock()
-    pool.acquire.return_value = acquire_cm
-    mocker.patch.object(PGService, "pool", new=pool)
-
-    await service.ensure_capacity_state()
-
-    set_local_calls = [
-        call.args[0]
-        for call in conn.execute.call_args_list
-        if call.args and "SET LOCAL statement_timeout" in call.args[0]
-    ]
-    assert set_local_calls, "expected a SET LOCAL statement_timeout in reconciliation"
-    assert str(env.PG_MAINTENANCE_STATEMENT_TIMEOUT_MS) in set_local_calls[0]
-
-
-async def test_ensure_capacity_state_reconcile_failure_is_best_effort(mocker):
-    """A reconciliation failure is logged and swallowed, not raised: the seed is
-    fatal, but reconciliation is best-effort, so ensure_capacity_state must
-    return normally rather than crash startup."""
-    litellm_pg = MagicMock()
-    # The cross-pool read inside _reconcile_capacity_claims blows up.
-    litellm_pg.list_managed_base_identities = AsyncMock(
-        side_effect=RuntimeError("litellm pool unavailable")
-    )
-
-    service = AppAttestPGService(litellm_pg)
-
-    conn = _mock_maintenance_conn()
-    mocker.patch.object(PGService, "pool", new=_mock_pool(conn))
-    log_error = mocker.patch("mlpa.core.services.app_attest_pg_service.logger.error")
-
-    # Must not raise despite reconciliation failing.
-    await service.ensure_capacity_state()
-
-    # The seed transaction still ran (singleton row upserted)...
-    seed_calls = [
-        call.args[0]
-        for call in conn.execute.call_args_list
-        if call.args and "INSERT INTO mlpa_user_capacity " in call.args[0]
-    ]
-    assert seed_calls, "seed must run before best-effort reconciliation"
-
-    # ...and the failure was logged rather than propagated.
-    log_error.assert_called_once()
-    assert "reconciliation failed" in log_error.call_args.args[0].lower()
-
-
-async def test_ensure_capacity_state_guest_seed_failure_is_logged(mocker):
-    """Guest row seed failing (e.g. old CHECK id = 1) must not crash startup."""
-    litellm_pg = MagicMock()
-    litellm_pg.list_managed_base_identities = AsyncMock(return_value=[])
-    service = AppAttestPGService(litellm_pg)
-
+async def test_ensure_capacity_state_sweep_failure_is_best_effort(mocker):
+    """The seed is fatal, the sweep only logs, so startup still completes."""
     conn = _mock_maintenance_conn()
 
-    async def execute(sql, *args):
-        if "INSERT INTO mlpa_user_capacity " in sql and args[0] == 2:
-            raise RuntimeError("violates check constraint")
+    async def execute(sql, *_args):
+        if "DELETE FROM mlpa_user_capacity_identities" in sql:
+            raise RuntimeError("statement timeout")
+        return "UPDATE 1"
 
     conn.execute = AsyncMock(side_effect=execute)
     mocker.patch.object(PGService, "pool", new=_mock_pool(conn))
     log_error = mocker.patch("mlpa.core.services.app_attest_pg_service.logger.error")
 
-    await service.ensure_capacity_state()
+    await AppAttestPGService(MagicMock()).ensure_capacity_state()
+
+    assert any(
+        "INSERT INTO mlpa_user_capacity " in call.args[0]
+        for call in conn.execute.call_args_list
+    ), "seed must run before the best-effort sweep"
+    log_error.assert_called_once()
+    assert "capacity sweep failed" in log_error.call_args.args[0].lower()
+
+
+async def test_ensure_capacity_state_guest_seed_failure_is_logged(mocker):
+    """Guest row seed failing (e.g. old CHECK id = 1) must not crash startup."""
+    conn = _mock_maintenance_conn()
+
+    async def execute(sql, *args):
+        if "INSERT INTO mlpa_user_capacity " in sql and args[0] == 2:
+            raise RuntimeError("violates check constraint")
+        return "DELETE 0"
+
+    conn.execute = AsyncMock(side_effect=execute)
+    mocker.patch.object(PGService, "pool", new=_mock_pool(conn))
+    log_error = mocker.patch("mlpa.core.services.app_attest_pg_service.logger.error")
+
+    await AppAttestPGService(MagicMock()).ensure_capacity_state()
 
     assert "guest capacity seed failed" in log_error.call_args_list[0].args[0].lower()

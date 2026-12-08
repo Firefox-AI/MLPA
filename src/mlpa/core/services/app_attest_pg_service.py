@@ -12,11 +12,18 @@ from mlpa.core.logger import logger
 from mlpa.core.prometheus_metrics import metrics
 from mlpa.core.services.litellm_pg_service import LiteLLMPGService
 from mlpa.core.services.pg_service import PGService
+from mlpa.core.ttl_cache import AsyncTTLCache
 
 CAPACITY_POOLS = {USER_CAPACITY_ID: "user", GUEST_CAPACITY_ID: "guest"}
 # How long /metrics waits for the capacity query. statement_timeout can't fire
 # when the DB stops answering, and a hung /metrics drops every MLPA metric
 CAPACITY_GAUGE_REFRESH_TIMEOUT_S = 1.0
+# A claim's last_seen_at is bumped at most this often per pod, far below the
+# 30d active window, so the hot path rarely writes.
+CAPACITY_TOUCH_INTERVAL_S = 24 * 3600
+# ponytail: per-pod LRU, a pod seeing more identities a day touches more often
+CAPACITY_TOUCH_CACHE_MAX_SIZE = 100_000
+CAPACITY_SWEEP_INTERVAL_S = 600
 
 
 class AppAttestPGService(PGService):
@@ -24,6 +31,11 @@ class AppAttestPGService(PGService):
         super().__init__(env.APP_ATTEST_DB_NAME)
         self.litellm_pg = litellm_pg
         self._capacity_refresh: asyncio.Task | None = None
+        self._active_claims: AsyncTTLCache[str, bool] = AsyncTTLCache(
+            "capacity_active_claim",
+            ttl_s=CAPACITY_TOUCH_INTERVAL_S,
+            maxsize=CAPACITY_TOUCH_CACHE_MAX_SIZE,
+        )
 
     # Challenges #
     async def store_challenge(self, key_id_b64: str, challenge: str):
@@ -116,12 +128,12 @@ class AppAttestPGService(PGService):
 
     async def ensure_capacity_state(self) -> None:
         """
-        Seed the user and guest capacity rows, then reconcile the claim table.
+        Seed the user and guest capacity rows, then sweep inactive claims.
 
         The user seed is fatal on failure: without the row every admission 500s,
         so we let it crash startup. The guest seed only logs, so a missed
         c41d7e2a9f10 migration (CHECK id = 1) breaks guests, not every pod.
-        Reconciliation is best-effort — if it fails the row still holds a stale
+        The sweep is best-effort: if it fails the row still holds a stale
         count and admissions keep working.
         """
         await self._seed_capacity_row(USER_CAPACITY_ID)
@@ -131,10 +143,10 @@ class AppAttestPGService(PGService):
             logger.error(f"Guest capacity seed failed, is alembic at head? {e}")
 
         try:
-            await self._reconcile_capacity_claims()
+            await self.expire_inactive_claims()
         except Exception as e:
             logger.error(
-                f"Capacity reconciliation failed; serving with last-known "
+                f"Capacity sweep failed; serving with last-known "
                 f"current_identities count: {e}"
             )
 
@@ -153,77 +165,61 @@ class AppAttestPGService(PGService):
                 max_identities,
             )
 
-    async def _reconcile_capacity_claims(self) -> None:
+    async def expire_inactive_claims(self) -> None:
         """
-        Rebuild user claims from LiteLLM and refresh both current_identities.
+        Free claims not seen for MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS, then set
+        current_identities to the remaining claims, for both capacity rows.
 
-        Guest claims are not rebuilt: their last_seen_at/created_at drive the infra cleanup,
-        so they stay as they are and only the guest counter is recounted.
+        Every pod runs this, the capacity row lock serializes the recounts.
         """
-        managed_service_types = list(env.MLPA_CAPPED_SERVICE_TYPES)
-
-        # Read the litellm pool before opening the app_attest transaction: doing
-        # it inside would leave the session idle-in-transaction across the
-        # cross-pool await, where idle_in_transaction_session_timeout could reap it.
-        base_identities = await self.litellm_pg.list_managed_base_identities(
-            managed_service_types
-        )
-
-        # The bulk delete + insert grows with the user base, so run it under the
-        # raised maintenance budget rather than the tight pool default.
-        async with self.statement_timeout(
-            env.PG_MAINTENANCE_STATEMENT_TIMEOUT_MS
-        ) as conn:
-            # Serialize so concurrent app startups do not race on the claim table.
-            await conn.fetchrow(
-                f"SELECT 1 FROM mlpa_user_capacity WHERE id = {USER_CAPACITY_ID} FOR UPDATE"
-            )
-
-            # Blocked rows still count toward capacity.
-            await conn.execute(
-                f"DELETE FROM mlpa_user_capacity_identities WHERE capacity_id = {USER_CAPACITY_ID}"
-            )
-
-            if base_identities:
-                await conn.executemany(
+        for capacity_id, pool in CAPACITY_POOLS.items():
+            # The DELETE needs no capacity lock: a claim touched meanwhile no
+            # longer matches, and a racing admit heals on the next touch.
+            async with self.statement_timeout(
+                env.PG_MAINTENANCE_STATEMENT_TIMEOUT_MS
+            ) as conn:
+                status = await conn.execute(
                     """
-                    INSERT INTO mlpa_user_capacity_identities (base_identity, capacity_id)
-                    VALUES ($1, $2)
+                    DELETE FROM mlpa_user_capacity_identities
+                    WHERE capacity_id = $1
+                      AND COALESCE(last_seen_at, created_at)
+                          < NOW() - make_interval(secs => $2::int)
                     """,
-                    [
-                        (base_identity, USER_CAPACITY_ID)
-                        for base_identity in base_identities
-                    ],
+                    capacity_id,
+                    env.MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS,
+                )
+            metrics.capacity_claims_expired_total.labels(pool=pool).inc(
+                int(status.split()[-1])
+            )
+            async with self.statement_timeout(
+                env.PG_MAINTENANCE_STATEMENT_TIMEOUT_MS
+            ) as conn:
+                # Lock first so the count below sees every committed admission.
+                await conn.fetchrow(
+                    "SELECT 1 FROM mlpa_user_capacity WHERE id = $1 FOR UPDATE",
+                    capacity_id,
+                )
+                await conn.execute(
+                    """
+                    UPDATE mlpa_user_capacity
+                    SET current_identities = (
+                            SELECT COUNT(*) FROM mlpa_user_capacity_identities
+                            WHERE capacity_id = $1
+                        ),
+                        updated_at = NOW()
+                    WHERE id = $1
+                    """,
+                    capacity_id,
                 )
 
-            seeded_claims = await conn.fetchval(
-                f"SELECT COUNT(*) FROM mlpa_user_capacity_identities WHERE capacity_id = {USER_CAPACITY_ID}"
-            )
-            await conn.execute(
-                f"""
-                UPDATE mlpa_user_capacity
-                SET current_identities = $1,
-                    updated_at = NOW()
-                WHERE id = {USER_CAPACITY_ID}
-                """,
-                seeded_claims,
-            )
-
-            # Lock first so the count below sees every committed guest admission.
-            await conn.fetchrow(
-                f"SELECT 1 FROM mlpa_user_capacity WHERE id = {GUEST_CAPACITY_ID} FOR UPDATE"
-            )
-            await conn.execute(
-                f"""
-                UPDATE mlpa_user_capacity
-                SET current_identities = (
-                        SELECT COUNT(*) FROM mlpa_user_capacity_identities
-                        WHERE capacity_id = {GUEST_CAPACITY_ID}
-                    ),
-                    updated_at = NOW()
-                WHERE id = {GUEST_CAPACITY_ID}
-                """
-            )
+    async def run_capacity_sweeps(self) -> None:
+        """Background loop for expire_inactive_claims, cancelled on shutdown."""
+        while True:
+            await asyncio.sleep(CAPACITY_SWEEP_INTERVAL_S)
+            try:
+                await self.expire_inactive_claims()
+            except Exception as e:
+                logger.error(f"Capacity sweep failed: {e!r}")
 
     async def admit_managed_base_identity(
         self, base_identity: str, capacity_id: int = USER_CAPACITY_ID
@@ -356,11 +352,28 @@ class AppAttestPGService(PGService):
                 capacity_id,
             )
 
-    async def touch_guest_claim(self, base_identity: str) -> bool:
-        """Bump last_seen_at so infra cleanup keeps a refreshed guest's claim.
-
-        Returns False when the guest has no claim (cleaned up, or cap off).
+    async def mark_active(self, base_identity: str, capacity_id: int) -> bool:
         """
+        Keep an existing identity counted as active: bump its claim's
+        last_seen_at, or claim a slot again when the sweep freed it.
+
+        Returns False when the claim is gone and the cap is full. Bumps at most
+        once per CAPACITY_TOUCH_INTERVAL_S per pod.
+        """
+        enforced, _max, _types = capacity_settings(capacity_id)
+        if not enforced:
+            return True
+        # A rejection loads None, which is not cached, so the next request
+        # retries in case a slot freed up.
+        active = await self._active_claims.get(
+            f"{capacity_id}:{base_identity}",
+            lambda: self._touch_or_admit(base_identity, capacity_id),
+        )
+        return active is True
+
+    async def _touch_or_admit(
+        self, base_identity: str, capacity_id: int
+    ) -> bool | None:
         status = await self.pool.execute(
             """
             UPDATE mlpa_user_capacity_identities
@@ -368,9 +381,12 @@ class AppAttestPGService(PGService):
             WHERE base_identity = $1 AND capacity_id = $2
             """,
             base_identity,
-            GUEST_CAPACITY_ID,
+            capacity_id,
         )
-        return status != "UPDATE 0"
+        if status != "UPDATE 0":
+            return True
+        admitted, _ = await self.admit_managed_base_identity(base_identity, capacity_id)
+        return True if admitted else None
 
     async def refresh_capacity_gauges(self) -> None:
         """Set capacity gauges from mlpa_user_capacity; called on each /metrics scrape.
