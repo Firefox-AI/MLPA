@@ -110,8 +110,8 @@ See the Guest section for the full guest flow.
 """
 
 MOCK_DESCRIPTION = """
-Mock endpoints for client tests and load tests. They never call LiteLLM or a
-model provider. `POST /mock/chat/completions` runs real auth and user lookup,
+Mock endpoints for client tests and load tests. They never call a real AI
+model. `POST /mock/chat/completions` runs real auth and user lookup,
 waits `MOCK_TTFT_MS` (default 200 ms), then answers with a fixed `"mock"`
 completion. Streamed chunks come every `MOCK_STREAMING_CHUNK_LATENCY_MS`
 (default 50 ms).
@@ -131,8 +131,8 @@ endpoint.
 
 Without an error the guest mock routes answer
 `{"access_token": "mock-guest-token", "token_type": "Bearer"}`. It's a fake
-token, it doesn't touch the guest cap or metrics and real auth rejects it. For
-upstream scenarios on chat, use a real token from `GET /verify/v1/guest`.
+token, it doesn't touch the guest cap or metrics and chat rejects it. For
+scenarios that need a token, get a real one as shown below.
 
 Mock errors work only with `MLPA_MOCK_ERRORS_ENABLED=true` (dev and stage).
 It's off by default and in prod. With the flag off MLPA ignores both headers
@@ -148,22 +148,44 @@ and the mock routes answer normally.
 All other headers (`authorization`, `service-type`, `purpose`, ...) work the
 same as on the real endpoint.
 
-### HTTP errors and upstream errors
+### Which scenarios need a token
 
-The real MLPA sends errors in two ways, and the mock copies both.
+| Scenarios | Token needed? | What to send |
+|---|---|---|
+| `4`, `12`, `13`, `14`, `15`, `15-issue`, `16`, `17`, `blocked` | No | Only the `x-mlpa-mock-error` header |
+| `1`, `2`, `3`, `5`, `8`, `9`, `10`, `11`, `upstream-<status>`, `html-502`, `hang` | Yes | A full chat request: `authorization`, `service-type`, `content-type: application/json` and a JSON body, plus `x-mlpa-mock-error` |
 
-**HTTP errors** happen before MLPA starts the answer (auth, caps, guest
-tokens, traffic contract). They always come as an HTTP status, also with
-`"stream": true`. The mock raises them before auth, so the request needs no
-valid token or body.
+The first group are errors about the user or the token (expired, capped,
+blocked). Real MLPA sends them before it even looks at the message, so the
+mock skips the login check too.
 
-**Upstream errors** come from LiteLLM (budgets, rate limits, bad requests).
-The mock runs real auth first, so send a valid token, `service-type` and body
-like for a real request.
+The second group are errors that happen while the AI answer is made (budget
+used up, rate limit, model down). Real MLPA only gets there after the login
+check passed, so the mock checks the login first. Without a valid token,
+`service-type` and body you get `422` with `"Field required"` (or `401` for a
+bad token) instead of the error you asked for.
+
+**Getting a token without a Firefox account:** call the real guest endpoint
+and send the token with `service-type: ai`.
+
+```bash
+TOKEN=$(curl -s -H "accept: application/json" "$MLPA/verify/v1/guest" | jq -r .access_token)
+```
+
+A Firefox account token works too, same as for the real endpoint.
+
+### How errors arrive: stream vs non-stream
+
+Errors from the first group always come as a normal HTTP status with a JSON
+body, also with `"stream": true`.
+
+Errors from the second group depend on `"stream"` in the body:
 
 * `"stream": false`: the HTTP status with a JSON body.
 * `"stream": true`: HTTP 200 with `content-type: text/event-stream`, then one
   SSE event with the error. The stream ends there, without `data: [DONE]`.
+  This is how the real endpoint behaves, the status is already 200 when the
+  answer starts.
 
 Stream with `x-mlpa-mock-error: 1` and `x-mlpa-mock-error-after-chunks: 1`:
 
@@ -179,7 +201,7 @@ data: {"error": 1}
 Read the numeric `error` first. String messages are for humans and can change.
 What clients should do for each code is in the error code table at the top.
 
-### Upstream error scenarios
+### Scenarios during the AI answer (token needed)
 
 Only on `POST /mock/chat/completions`. Status and `Retry-After` are for
 `"stream": false`. With `"stream": true` it's 200 and `data: {"error": N}`
@@ -190,15 +212,15 @@ with no `Retry-After`.
 | `1` | 429 | `{"error": 1}` | seconds until 00:20 in `LITELLM_TIMEZONE`, same math as prod | The user's budget is used up. |
 | `2` | 429 | `{"error": 2}` | `60` | User rate limit (RPM/TPM). |
 | `3` | 413 | `{"error": 3}` | none | Request or context window too large. |
-| `5` | 429 | `{"error": 5}` | `60` | Model provider rate limit. |
+| `5` | 429 | `{"error": 5}` | `60` | The AI model provider (e.g. Google) rate limits us. |
 | `8` | 400 | `{"error": 8}` | none | Invalid model name. |
 | `9` | 400 | `{"error": 9}` | none | Invalid request body. |
 | `10` | 500 | `{"error": 10}` | `300` | Global budget for all users used up. |
 | `11` | 429 | `{"error": 11}` | `3600` | Shared budget for all guests used up. |
 
-### HTTP error scenarios
+### Scenarios about the user or token (no token needed)
 
-Work on all three mock routes, raised before auth.
+Work on all three mock routes.
 
 | Scenario | Status | Body | `Retry-After` | Real cause | Where prod sends it |
 |---|---|---|---|---|---|
@@ -215,15 +237,15 @@ Work on all three mock routes, raised before auth.
 The mock doesn't check the route, so `17` also works on guest issue. Use the
 "Where prod sends it" column to test what clients really get.
 
-### Transport scenarios
+### Network and server failure scenarios (token needed)
 
 Only on `POST /mock/chat/completions`.
 
 | Scenario | Response | Real cause |
 |---|---|---|
-| `upstream-<status>` (e.g. `upstream-502`, `upstream-503`) | Non-stream: that status with `{"error": "Upstream service returned an error"}`. Stream: 200, then `data: {"code": <status>, "error": "Upstream service returned an error"}`. Note the key is `code`, not `error`. | LiteLLM or the provider failed with no MLPA error code. With `after-chunks` it looks like a provider drop in the middle of an answer. |
+| `upstream-<status>` (e.g. `upstream-502`, `upstream-503`) | Non-stream: that status with `{"error": "Upstream service returned an error"}`. Stream: 200, then `data: {"code": <status>, "error": "Upstream service returned an error"}`. Note the key is `code`, not `error`. | A server behind MLPA or the AI model failed and MLPA has no error code for it. With `after-chunks` it looks like the answer breaks in the middle. |
 | `html-502` | 502 with `content-type: text/html` and `<html><body><h1>502 Bad Gateway</h1></body></html>`, also with `"stream": true`. | Load balancer or gateway in front of MLPA fails. The body isn't JSON. |
-| `hang` | Waits `MOCK_HANG_SECONDS` (default 120, set per env), then answers normally. | Slow or stuck upstream. |
+| `hang` | Waits `MOCK_HANG_SECONDS` (default 120, set per env), then answers normally. | The AI model is very slow or stuck. |
 
 Codes 6 and 7 come from Fastly at the edge, MLPA never sends them, so there's
 no mock for them.
@@ -232,27 +254,34 @@ no mock for them.
 
 `POST /mock/chat/completions` answers 400 with
 `{"error": "Unknown mock scenario, use one of: [...]"}` and the full list.
-The guest mock routes ignore unknown scenarios and upstream scenarios, and
-answer the fake token.
+The guest mock routes ignore unknown scenarios and the token-needed scenarios,
+and answer the fake token.
 
 ### Examples
 
 ```bash
 MLPA=https://<mlpa-host>
+TOKEN=$(curl -s -H "accept: application/json" "$MLPA/verify/v1/guest" | jq -r .access_token)
 BODY='{"model": "mock", "messages": [{"role": "user", "content": "hi"}]}'
 
 # Budget used up, non-stream: 429, {"error": 1}, Retry-After
 curl -i -X POST "$MLPA/mock/chat/completions" \\
-  -H "authorization: Bearer $FXA_TOKEN" -H "service-type: ai" \\
+  -H "authorization: Bearer $TOKEN" -H "service-type: ai" \\
   -H "content-type: application/json" \\
   -H "x-mlpa-mock-error: 1" -d "$BODY"
 
 # Rate limit after 2 streamed chunks: 200, 2 chunks, data: {"error": 2}
 curl -N -X POST "$MLPA/mock/chat/completions" \\
-  -H "authorization: Bearer $FXA_TOKEN" -H "service-type: ai" \\
+  -H "authorization: Bearer $TOKEN" -H "service-type: ai" \\
   -H "content-type: application/json" \\
   -H "x-mlpa-mock-error: 2" -H "x-mlpa-mock-error-after-chunks: 2" \\
   -d '{"model": "mock", "stream": true, "messages": [{"role": "user", "content": "hi"}]}'
+
+# Global budget used up: 500, {"error": 10}, Retry-After: 300
+curl -i -X POST "$MLPA/mock/chat/completions" \\
+  -H "authorization: Bearer $TOKEN" -H "service-type: ai" \\
+  -H "content-type: application/json" \\
+  -H "x-mlpa-mock-error: 10" -d "$BODY"
 
 # Token expired, no token needed: 401, {"error": 17}
 curl -i -X POST "$MLPA/mock/chat/completions" -H "x-mlpa-mock-error: 17"
