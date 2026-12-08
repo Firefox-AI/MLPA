@@ -1,4 +1,5 @@
 import json
+import time
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -13,6 +14,7 @@ from mlpa.core.config import (
 )
 from mlpa.core.metrics import SEARCH_MODEL
 from mlpa.core.prometheus_metrics import PrometheusRejectionReason, PrometheusResult
+from mlpa.core.request_timings import timing_snapshot
 from mlpa.core.search import get_search
 from tests.consts import (
     LITELLM_WRAPPED_EXA_OVERLOADED_TEXT,
@@ -390,7 +392,9 @@ async def test_search_records_upstream_span(mocker):
     client.post.return_value = response
     mocker.patch("mlpa.core.search.get_http_client", return_value=client)
     assert await get_search(request, authorized) == {"results": []}
-    assert [span["name"] for span in request.state.debug_spans] == [
+    spans = timing_snapshot(request, time.perf_counter())
+    assert [span["name"] for span in spans] == [
+        "total",
         "request_preparation",
         "upstream",
     ]

@@ -28,6 +28,7 @@ class AuthType(Enum):
 
 class Env(BaseSettings):
     MLPA_DEBUG: bool = False
+    ENABLE_REQUEST_TIMING_SPANS: bool = True
     APP_ATTEST_PRODUCTION: bool = False
     PORT: int = 8080
 

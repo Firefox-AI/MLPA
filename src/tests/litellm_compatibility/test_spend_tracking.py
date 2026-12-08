@@ -15,6 +15,8 @@ import asyncio
 import json
 import time
 
+import pytest
+
 from tests.helpers import (
     CHAT_COMPLETIONS_PATH,
     SERVICE_TYPE,
@@ -74,13 +76,11 @@ class TestSpendTracking:
 
 
 class TestSpendLogsMetadata:
-    """_build_litellm_body tags every completion with
-    metadata.spend_logs_metadata = {purpose, country_code} for BigQuery
-    reporting (mozdata.llm_proxy_litellm.spend_logs). Nothing else checks
-    that LiteLLM actually persists this through to LiteLLM_SpendLogs."""
+    """Verify chat request metadata persists in LiteLLM_SpendLogs."""
 
-    async def test_purpose_and_country_land_in_spend_logs(
-        self, real_backend_client, litellm_db
+    @pytest.mark.parametrize("stream", [False, True])
+    async def test_chat_metadata_lands_in_spend_logs(
+        self, real_backend_client, litellm_db, stream
     ):
         client, token, base_identity = real_backend_client
         user_id = f"{base_identity}:{SERVICE_TYPE}"
@@ -88,7 +88,7 @@ class TestSpendLogsMetadata:
         response = client.post(
             CHAT_COMPLETIONS_PATH,
             headers=mlpa_headers(token, purpose="chat", **{"X-Geo-Country": "FR"}),
-            json=chat_request(),
+            json=chat_request(stream=stream),
         )
         assert response.status_code == 200, response.text
 
@@ -112,3 +112,16 @@ class TestSpendLogsMetadata:
         spend_logs_metadata = json.loads(metadata)["spend_logs_metadata"]
         assert spend_logs_metadata["purpose"] == "chat"
         assert spend_logs_metadata["country_code"] == "FR"
+        spans = spend_logs_metadata["spans"]
+        assert spans[0]["name"] == "total"
+        assert spans[0]["start_ms"] == 0.0
+        assert {span["name"] for span in spans} >= {
+            "request_body_read",
+            "prompt_parsing",
+            "auth_check",
+            "db",
+            "request_preparation",
+        }
+        assert all(
+            0 <= span["duration_ms"] <= spans[0]["duration_ms"] for span in spans
+        )

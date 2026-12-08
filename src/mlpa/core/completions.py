@@ -36,6 +36,7 @@ from mlpa.core.prometheus_metrics import (
 from mlpa.core.request_timings import (
     measure,
     record_timing,
+    timing_snapshot,
 )
 from mlpa.core.sanitization import sanitize_request_body, sanitize_response_body
 from mlpa.core.services.services import redis_service
@@ -233,6 +234,10 @@ async def stream_completion(
     usage = None
     try:
         client = get_http_client()
+        if env.ENABLE_REQUEST_TIMING_SPANS:
+            body["metadata"]["spend_logs_metadata"]["spans"] = timing_snapshot(
+                request, time.perf_counter()
+            )
         with measure("upstream", request) as upstream_timing:
             async with contextlib.AsyncExitStack() as stack:
                 with measure("upstream_handshake", request):
@@ -493,6 +498,10 @@ async def _get_completion(
     usage = None
     try:
         client = get_http_client()
+        if env.ENABLE_REQUEST_TIMING_SPANS:
+            body["metadata"]["spend_logs_metadata"]["spans"] = timing_snapshot(
+                request, time.perf_counter()
+            )
         with measure("upstream", request):
             response = await client.post(
                 LITELLM_COMPLETIONS_URL,
