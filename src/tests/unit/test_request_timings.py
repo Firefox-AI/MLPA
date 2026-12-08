@@ -1,9 +1,17 @@
 import asyncio
+import time
 
 import pytest
 from fastapi import Request
+from starlette.responses import JSONResponse
 
-from mlpa.core.request_timings import RequestTimingsMiddleware, measure
+from mlpa.core.config import env
+from mlpa.core.request_timings import (
+    RequestTimingsMiddleware,
+    RequestTimingState,
+    measure,
+    timing_snapshot,
+)
 
 
 def make_request(value=None, receive=None):
@@ -13,11 +21,34 @@ def make_request(value=None, receive=None):
 
 
 @pytest.mark.parametrize("value", [None, "", "false", "0", "1", "yes", "invalid"])
-def test_disabled_timing_does_not_create_state(value):
+def test_measure_records_spans_without_opt_in(value):
     request = make_request(value)
     with measure("auth_check", request):
         pass
-    assert not hasattr(request.state, "debug_spans")
+    spans = timing_snapshot(request, time.perf_counter())
+    assert [span["name"] for span in spans] == ["total", "auth_check"]
+
+
+async def test_disabled_timings_bypass_recording_and_debug_output(monkeypatch, mocker):
+    monkeypatch.setattr(env, "ENABLE_REQUEST_TIMING_SPANS", False)
+    log = mocker.patch("mlpa.core.request_timings.logger")
+    clock = mocker.patch("mlpa.core.request_timings.time.perf_counter")
+    request = make_request("true")
+    response = JSONResponse({"ok": True})
+    receive = mocker.AsyncMock()
+    send = mocker.AsyncMock()
+
+    async def app(scope, receive, send):
+        with measure("auth_check", Request(scope)) as timing:
+            assert timing.start_time is None
+        await response(scope, receive, send)
+
+    await RequestTimingsMiddleware(app)(request.scope, receive, send)
+
+    assert not hasattr(request.state, "request_timings")
+    assert send.await_args.args[0]["body"] == response.body
+    clock.assert_not_called()
+    log.bind.assert_not_called()
 
 
 async def test_concurrent_requests_keep_separate_timings():
@@ -25,8 +56,7 @@ async def test_concurrent_requests_keep_separate_timings():
         request = make_request("true")
         with measure(stage, request):
             await asyncio.sleep(0)
-        assert {span["name"] for span in request.state.debug_spans} == {stage}
-        return request.state.debug_spans
+        return timing_snapshot(request, time.perf_counter())[1:]
 
     first, second = await asyncio.gather(run("auth_check"), run("db"))
     assert [span["name"] for span in first] == ["auth_check"]
@@ -34,14 +64,15 @@ async def test_concurrent_requests_keep_separate_timings():
 
 
 @pytest.mark.parametrize("fail", [False, True])
-async def test_middleware_records_full_stream_or_failure(mocker, fail):
+@pytest.mark.parametrize("header", [None, "true"])
+async def test_middleware_records_full_stream_or_failure(mocker, fail, header):
     # A fake monotonic clock makes the stream/body/background boundaries exact.
     now = [1.0]
     mocker.patch(
         "mlpa.core.request_timings.time.perf_counter", side_effect=lambda: now[0]
     )
     log = mocker.patch("mlpa.core.request_timings.logger")
-    request = make_request("true")
+    request = make_request(header)
 
     async def app(scope, receive, send):
         with measure("upstream", Request(scope)):
@@ -73,20 +104,23 @@ async def test_middleware_records_full_stream_or_failure(mocker, fail):
         {"name": "upstream", "start_ms": 0.0, "duration_ms": 1000},
     ]
     assert "debug_timings" not in fields
+    assert fields["status_code"] == 200
     assert fields["response_complete"] is not fail
     log.bind.return_value.info.assert_called_once_with("Request timings")
 
 
-async def test_middleware_does_not_log_without_debug_header(mocker):
+async def test_middleware_logs_when_app_exits_before_sending_a_response(mocker):
     log = mocker.patch("mlpa.core.request_timings.logger")
     request = make_request()
     app = mocker.AsyncMock()
     await RequestTimingsMiddleware(app)(
         request.scope, mocker.AsyncMock(), mocker.AsyncMock()
     )
-    assert not hasattr(request.state, "debug_spans")
     app.assert_awaited_once()
-    log.bind.assert_not_called()
+    fields = log.bind.call_args.kwargs
+    assert fields["status_code"] == 500
+    assert fields["response_complete"] is False
+    assert [span["name"] for span in fields["spans"]] == ["total"]
 
 
 @pytest.mark.parametrize(
@@ -372,11 +406,8 @@ def test_sse_debug_event_uses_completed_timings_through_middleware(mocker):
 
 
 def test_nested_and_repeated_spans_preserve_offsets_precision_and_failures(mocker):
-    from mlpa.core.request_timings import timing_snapshot
-
     request = make_request("true")
-    request.state.debug_timing_start = 10.0
-    request.state.debug_spans = []
+    request.state.request_timings = RequestTimingState(10.0)
     mocker.patch(
         "mlpa.core.request_timings.time.perf_counter",
         side_effect=[10.00125, 10.0025, 10.00375, 10.005, 10.00625, 10.0075],
@@ -394,16 +425,13 @@ def test_nested_and_repeated_spans_preserve_offsets_precision_and_failures(mocke
         [10, 3.75, 1.25, 1.25]
     )
     # Exported spans are snapshots, not mutable references to request state.
-    request.state.debug_spans[0]["duration_ms"] = 999
-    assert spans[2]["duration_ms"] == pytest.approx(1.25)
+    spans[2]["duration_ms"] = 999
+    assert timing_snapshot(request, 10.01)[2]["duration_ms"] == pytest.approx(1.25)
 
 
 def test_stage_and_total_spans_round_to_two_decimals(mocker):
-    from mlpa.core.request_timings import timing_snapshot
-
     request = make_request("true")
-    request.state.debug_timing_start = 10.0
-    request.state.debug_spans = []
+    request.state.request_timings = RequestTimingState(10.0)
     mocker.patch(
         "mlpa.core.request_timings.time.perf_counter",
         side_effect=[10.001234, 10.009876],

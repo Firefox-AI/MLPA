@@ -1,4 +1,4 @@
-"""Opt-in request timings, stored on the shared ASGI request state."""
+"""Request timings stored on the shared ASGI request state."""
 
 import json
 import time
@@ -8,26 +8,8 @@ from starlette.datastructures import MutableHeaders
 from starlette.requests import Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from mlpa.core.config import env
 from mlpa.core.logger import logger
-
-
-def timing_enabled(request: Request) -> bool:
-    return request.headers.get("debug-timing", "").strip().lower() == "true"
-
-
-def record_timing(request: Request, name: str, start_time: float) -> None:
-    """Record a completed interval, including a milestone from request entry."""
-    if not timing_enabled(request):
-        return
-    request.state.debug_spans.append(
-        {
-            "name": name,
-            "start_ms": round(
-                (start_time - request.state.debug_timing_start) * 1_000, 2
-            ),
-            "duration_ms": round((time.perf_counter() - start_time) * 1_000, 2),
-        }
-    )
 
 
 class TimingSpan(TypedDict):
@@ -36,42 +18,69 @@ class TimingSpan(TypedDict):
     duration_ms: float
 
 
+class RequestTimingState:
+    __slots__ = ("start_time", "intervals")
+
+    def __init__(self, start_time: float):
+        self.start_time = start_time
+        self.intervals: list[tuple[str, float, float]] = []
+
+    def record(self, name: str, start_time: float) -> None:
+        self.intervals.append((name, start_time, time.perf_counter()))
+
+
+def record_timing(request: Request, name: str, start_time: float) -> None:
+    """Record a completed interval, including a milestone from request entry."""
+    request.state.request_timings.record(name, start_time)
+
+
 def timing_snapshot(request: Request, end_time: float) -> list[TimingSpan]:
-    """Copy completed spans using a common request-relative monotonic origin."""
+    """Format completed spans using a common request-relative monotonic origin."""
+    timings: RequestTimingState = request.state.request_timings
+    origin = timings.start_time
+    spans: list[TimingSpan] = [
+        {
+            "name": name,
+            "start_ms": round((start - origin) * 1_000, 2),
+            "duration_ms": round((end - start) * 1_000, 2),
+        }
+        for name, start, end in timings.intervals
+    ]
+    spans.sort(key=lambda span: span["start_ms"])
     return [
         {
             "name": "total",
             "start_ms": 0.0,
-            "duration_ms": round(
-                (end_time - request.state.debug_timing_start) * 1_000, 2
-            ),
+            "duration_ms": round((end_time - origin) * 1_000, 2),
         },
-        *sorted(
-            (span.copy() for span in request.state.debug_spans),
-            key=lambda span: span["start_ms"],
-        ),
+        *spans,
     ]
 
 
 class RequestDebugTiming:
+    __slots__ = ("name", "request", "start_time", "timings")
+
     def __init__(self, timing_name: str, request: Request):
         self.name = timing_name
         self.request = request
         self.start_time: float | None = None
 
     def __enter__(self):
-        self.start_time = None
-        if timing_enabled(self.request):
-            self.start_time = time.perf_counter()
-            if not hasattr(self.request.state, "debug_timing_start"):
-                # Direct service calls outside middleware use the first span as origin.
-                self.request.state.debug_timing_start = self.start_time
-                self.request.state.debug_spans = []
+        if not env.ENABLE_REQUEST_TIMING_SPANS:
+            self.start_time = None
+            return self
+        self.start_time = time.perf_counter()
+        state = self.request.state
+        timings = getattr(state, "request_timings", None)
+        if timings is None:
+            # Direct service calls outside middleware use the first span as origin.
+            timings = state.request_timings = RequestTimingState(self.start_time)
+        self.timings = timings
         return self
 
     def __exit__(self, exc_type, exc_value, traceback):
         if self.start_time is not None:
-            record_timing(self.request, self.name, self.start_time)
+            self.timings.record(self.name, self.start_time)
 
 
 measure = RequestDebugTiming
@@ -90,18 +99,17 @@ class RequestTimingsMiddleware:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send):
-        if scope["type"] != "http":
+        if scope["type"] != "http" or not env.ENABLE_REQUEST_TIMING_SPANS:
             await self.app(scope, receive, send)
             return
 
         request = Request(scope)
-        if not timing_enabled(request):
-            await self.app(scope, receive, send)
-            return
+        include_spans = (
+            request.headers.get("debug-timing", "").strip().lower() == "true"
+        )
 
         start_time = time.perf_counter()
-        request.state.debug_timing_start = start_time
-        request.state.debug_spans = []
+        request.state.request_timings = RequestTimingState(start_time)
         finished_at: float | None = None
         status_code = 500
         response_start: Message | None = None
@@ -112,10 +120,10 @@ class RequestTimingsMiddleware:
 
         async def send_timed(message: Message):
             nonlocal finished_at, status_code, response_start
-            nonlocal is_event_stream, stream_tail
-            nonlocal first_body_sent
+            nonlocal is_event_stream, stream_tail, first_body_sent
             if message["type"] == "http.response.start":
                 status_code = message["status"]
+            if include_spans and message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
                 content_type = headers.get("content-type", "").split(";", 1)[0].strip()
                 is_event_stream = (
@@ -188,17 +196,12 @@ class RequestTimingsMiddleware:
                         )
                         message = {**message, "body": chunk + separator + event}
             await send(message)
-            if (
-                message["type"] == "http.response.body"
-                and not first_body_sent
-                and message.get("body")
-            ):
-                first_body_sent = True
-                record_timing(request, "first_byte_returned", start_time)
-            if message["type"] == "http.response.body" and not message.get(
-                "more_body", False
-            ):
-                finished_at = time.perf_counter()
+            if message["type"] == "http.response.body":
+                if not first_body_sent and message.get("body"):
+                    first_body_sent = True
+                    record_timing(request, "first_byte_returned", start_time)
+                if not message.get("more_body", False):
+                    finished_at = time.perf_counter()
 
         try:
             await self.app(scope, receive, send_timed)

@@ -8,7 +8,7 @@ from pydantic import field_validator
 from mlpa.core.classes import ChatRequest
 from mlpa.core.middleware import register_middleware
 from mlpa.core.request_preprocessing import TimingRequest
-from mlpa.core.request_timings import measure
+from mlpa.core.request_timings import measure, timing_snapshot
 
 
 async def test_upload_and_parsing_are_separate_and_cached(mocker):
@@ -43,7 +43,7 @@ async def test_upload_and_parsing_are_separate_and_cached(mocker):
     assert parsed.model == "test"
     assert await request.json() == data
     assert await request.body() == b'{"model":"test"}'
-    spans = request.state.debug_spans
+    spans = timing_snapshot(request, now[0])[1:]
     assert [span["name"] for span in spans] == [
         "request_body_read",
         "prompt_parsing",
@@ -90,10 +90,8 @@ def test_route_instruments_success_and_failures(mocker, body, status, expected, 
             },
         )
     assert response.status_code == status
-    if debug:
-        names = {span["name"] for span in log.bind.call_args.kwargs["spans"]}
-        assert expected <= names
-        assert ("spans" in response.json()) is (status == 200)
-    else:
-        log.bind.assert_not_called()
-        assert "spans" not in response.json()
+    fields = log.bind.call_args.kwargs
+    assert expected <= {span["name"] for span in fields["spans"]}
+    assert fields["status_code"] == status
+    assert fields["response_complete"] is True
+    assert ("spans" in response.json()) is (debug and status == 200)

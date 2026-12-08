@@ -2,6 +2,7 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from starlette.datastructures import State
 
 from mlpa.core.config import env
 from tests.metrics_spy import metrics_spy  # noqa: F401 — re-export as fixture
@@ -24,6 +25,7 @@ async def receive_until_cancelled():
 def mock_request():
     req = MagicMock()
     req.headers = {}
+    req.state = State()
     # The disconnect watcher awaits receive(). An AsyncMock would return a
     # non-disconnect message and silently route tests through the polling fallback.
     req.receive = receive_until_cancelled
