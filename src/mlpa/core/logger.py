@@ -6,7 +6,9 @@ import asyncpg
 import httpx
 from loguru import logger
 
-from mlpa.core.config import env
+from mlpa.core.config import PRIVACY_FILTER_URL, env
+
+_HTTPX_SENSITIVE_JSON_FIELDS_BY_URL = {PRIVACY_FILTER_URL: "items"}
 
 # Remove existing handlers
 for handler in logging.root.handlers[:]:
@@ -106,10 +108,10 @@ def _httpx_params_repr(params):
     return _truncate_mapping(params) if isinstance(params, dict) else _truncate(params)
 
 
-def _httpx_json_repr(json_data):
-    if isinstance(json_data, dict) and "messages" in json_data:
+def _httpx_json_repr(json_data, sensitive_field="messages"):
+    if isinstance(json_data, dict) and sensitive_field in json_data:
         json_data = dict(json_data)
-        json_data["messages"] = "[...]"
+        json_data[sensitive_field] = "[...]"
     return (
         _truncate_mapping(json_data)
         if isinstance(json_data, dict)
@@ -126,21 +128,27 @@ def _enable_httpx_logging():
 
         async def _wrapper(self, *args, **kwargs):
             url = args[0] if args else kwargs.get("url")
+            is_privacy_filter = url == PRIVACY_FILTER_URL
+
             logger.opt(lazy=True).debug(
                 "HTTPX {} request -> url={!r} params_repr={!r} json_repr={!r}",
                 lambda: method_label,
                 lambda: url,
                 lambda: _httpx_params_repr(kwargs.get("params")),
-                lambda: _httpx_json_repr(kwargs.get("json")),
+                lambda: _httpx_json_repr(
+                    kwargs.get("json"),
+                    _HTTPX_SENSITIVE_JSON_FIELDS_BY_URL.get(str(url), "messages"),
+                ),
             )
             try:
                 response = await original(self, *args, **kwargs)
             except Exception as exc:
-                # Include the exception type + repr: transport failures often
-                # have an empty str(), so the bare URL alone was undiagnosable.
+                # Privacy Filter exception text can echo request content.
+                error = type(exc).__name__
+                if not is_privacy_filter:
+                    error = f"{error}: {exc!r}"
                 logger.error(
-                    f"HTTPX {method_name.upper()=} request failed for {url=}: "
-                    f"{type(exc).__name__}: {exc!r}"
+                    f"HTTPX {method_name.upper()=} request failed for {url=}: {error}"
                 )
                 raise
             logger.opt(lazy=True).debug(
