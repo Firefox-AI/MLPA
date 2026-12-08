@@ -5,6 +5,7 @@ from typing import Any
 from fastapi.routing import APIRoute
 from starlette.requests import Request
 
+from mlpa.core.config import env
 from mlpa.core.request_timings import measure
 
 
@@ -29,6 +30,8 @@ class TimingRoute(APIRoute):
         handler = super().get_route_handler()
 
         async def timed_handler(request: Request):
+            if not env.ENABLE_REQUEST_TIMING_SPANS:
+                return await handler(request)
             return await handler(TimingRequest(request.scope, request.receive))
 
         return timed_handler

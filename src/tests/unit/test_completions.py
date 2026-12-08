@@ -214,7 +214,8 @@ def _litellm_routing_label_base():
     }
 
 
-async def test_get_completion_success(mocker, metrics_spy):
+@pytest.mark.parametrize("timing_enabled", [True, False])
+async def test_get_completion_success(mocker, metrics_spy, monkeypatch, timing_enabled):
     """
     Tests the successful execution path of get_completion.
     - Verifies the external API call is made correctly.
@@ -222,6 +223,7 @@ async def test_get_completion_success(mocker, metrics_spy):
       real label validation) and asserts the *exact* set of touched metrics —
       a stray write to anything else will fail the test.
     """
+    monkeypatch.setattr(env, "ENABLE_REQUEST_TIMING_SPANS", timing_enabled)
     mock_response = MagicMock()
     mock_response.json.return_value = SUCCESSFUL_CHAT_RESPONSE
     mock_response.headers = _sample_litellm_response_headers()
@@ -243,8 +245,15 @@ async def test_get_completion_success(mocker, metrics_spy):
     assert sent_json["user"] == SAMPLE_REQUEST.user
     assert sent_json["stream"] == SAMPLE_REQUEST.stream
     assert "service_type" not in sent_json
-    spans = sent_json["metadata"]["spend_logs_metadata"]["spans"]
-    assert [span["name"] for span in spans] == ["total", "request_preparation"]
+    metadata = sent_json["metadata"]["spend_logs_metadata"]
+    assert metadata["purpose"] == SAMPLE_REQUEST.purpose
+    if timing_enabled:
+        assert [span["name"] for span in metadata["spans"]] == [
+            "total",
+            "request_preparation",
+        ]
+    else:
+        assert "spans" not in metadata
 
     metrics_spy.assert_only(
         _expect_metrics(
@@ -431,9 +440,11 @@ async def test_get_completion_network_error(mocker, metrics_spy):
     assert _latency_count(metrics_spy, PrometheusResult.ERROR) == 1
 
 
+@pytest.mark.parametrize("timing_enabled", [True, False])
 async def test_stream_completion_success(
-    httpx_mock: HTTPXMock, mock_request, metrics_spy
+    httpx_mock: HTTPXMock, mock_request, metrics_spy, monkeypatch, timing_enabled
 ):
+    monkeypatch.setattr(env, "ENABLE_REQUEST_TIMING_SPANS", timing_enabled)
     usage_chunk = b'data: {"usage": {"prompt_tokens": 10, "completion_tokens": 25}}'
     mock_chunks = [b"data: chunk1", b"data: chunk2", usage_chunk, b"data: [DONE]"]
 
@@ -459,6 +470,9 @@ async def test_stream_completion_success(
     assert request_body["user"] == "test-user-123:ai"
     assert request_body["model"] == "test-model"
     assert "service_type" not in request_body
+    metadata = request_body["metadata"]["spend_logs_metadata"]
+    assert metadata["purpose"] == SAMPLE_REQUEST.purpose
+    assert ("spans" in metadata) is timing_enabled
 
     metrics_spy.assert_only(
         _expect_metrics(

@@ -1,5 +1,12 @@
 # Request timing spans
 
+## Configuration
+
+`ENABLE_REQUEST_TIMING_SPANS` defaults to `true`. Set it to `false` in the
+environment or `.env` to disable span collection, including debug response
+spans, `Request timings` log entries, and spans in LiteLLM spend metadata.
+The setting takes precedence over the `debug-timing` request header.
+
 ## Response format
 
 The middleware records and logs timings for every HTTP request. Send the

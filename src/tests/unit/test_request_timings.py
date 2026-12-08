@@ -3,7 +3,9 @@ import time
 
 import pytest
 from fastapi import Request
+from starlette.responses import JSONResponse
 
+from mlpa.core.config import env
 from mlpa.core.request_timings import (
     RequestTimingsMiddleware,
     RequestTimingState,
@@ -25,6 +27,28 @@ def test_measure_records_spans_without_opt_in(value):
         pass
     spans = timing_snapshot(request, time.perf_counter())
     assert [span["name"] for span in spans] == ["total", "auth_check"]
+
+
+async def test_disabled_timings_bypass_recording_and_debug_output(monkeypatch, mocker):
+    monkeypatch.setattr(env, "ENABLE_REQUEST_TIMING_SPANS", False)
+    log = mocker.patch("mlpa.core.request_timings.logger")
+    clock = mocker.patch("mlpa.core.request_timings.time.perf_counter")
+    request = make_request("true")
+    response = JSONResponse({"ok": True})
+    receive = mocker.AsyncMock()
+    send = mocker.AsyncMock()
+
+    async def app(scope, receive, send):
+        with measure("auth_check", Request(scope)) as timing:
+            assert timing.start_time is None
+        await response(scope, receive, send)
+
+    await RequestTimingsMiddleware(app)(request.scope, receive, send)
+
+    assert not hasattr(request.state, "request_timings")
+    assert send.await_args.args[0]["body"] == response.body
+    clock.assert_not_called()
+    log.bind.assert_not_called()
 
 
 async def test_concurrent_requests_keep_separate_timings():

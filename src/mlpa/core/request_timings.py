@@ -8,6 +8,7 @@ from starlette.datastructures import MutableHeaders
 from starlette.requests import Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from mlpa.core.config import env
 from mlpa.core.logger import logger
 
 
@@ -65,6 +66,9 @@ class RequestDebugTiming:
         self.start_time: float | None = None
 
     def __enter__(self):
+        if not env.ENABLE_REQUEST_TIMING_SPANS:
+            self.start_time = None
+            return self
         self.start_time = time.perf_counter()
         state = self.request.state
         timings = getattr(state, "request_timings", None)
@@ -95,7 +99,7 @@ class RequestTimingsMiddleware:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send):
-        if scope["type"] != "http":
+        if scope["type"] != "http" or not env.ENABLE_REQUEST_TIMING_SPANS:
             await self.app(scope, receive, send)
             return
 
