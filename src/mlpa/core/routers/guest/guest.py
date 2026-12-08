@@ -19,6 +19,7 @@ from mlpa.core.config import (
 from mlpa.core.logger import logger
 from mlpa.core.prometheus_metrics import metrics
 from mlpa.core.services.services import app_attest_pg
+from mlpa.core.utils import capacity_full
 
 router = APIRouter()
 
@@ -248,9 +249,7 @@ async def refresh_guest_token(authorization: str = Header("")):
 
     sub = payload["sub"]
     if not await app_attest_pg.mark_active(sub, GUEST_CAPACITY_ID):
-        raise HTTPException(
-            status_code=403, detail={"error": ERROR_CODE_MAX_GUESTS_REACHED}
-        )
+        raise capacity_full(GUEST_CAPACITY_ID)
 
     metrics.guest_tokens_issued_total.labels(flow="refresh").inc()
     return JSONResponse(

@@ -1,5 +1,8 @@
+import asyncio
 import os
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from mlpa.core.config import Env, env
 from mlpa.core.services.app_attest_pg_service import AppAttestPGService
@@ -43,7 +46,6 @@ async def test_connect_respects_per_pool_statement_timeout_override(mocker):
 def _mock_maintenance_conn():
     conn = MagicMock()
     conn.execute = AsyncMock()
-    conn.executemany = AsyncMock()
     conn.fetch = AsyncMock(return_value=[])
     conn.fetchrow = AsyncMock(return_value={"?column?": 1})
     conn.fetchval = AsyncMock(return_value=0)
@@ -140,42 +142,28 @@ async def test_list_users_uses_admin_read_timeout(mocker):
     assert str(env.PG_ADMIN_READ_TIMEOUT_MS) in timeout_calls[0]
 
 
-async def test_ensure_capacity_state_sweeps_under_maintenance_timeout(mocker):
-    """The startup sweep lifts the tight pool timeout via SET LOCAL."""
-    conn = _mock_maintenance_conn()
-    conn.execute = AsyncMock(return_value="DELETE 0")
-    mocker.patch.object(PGService, "pool", new=_mock_pool(conn))
-
-    await AppAttestPGService(MagicMock()).ensure_capacity_state()
-
-    timeout_calls = _set_local_calls(conn, "statement_timeout")
-    assert timeout_calls, "expected a SET LOCAL statement_timeout in the sweep"
-    assert str(env.PG_MAINTENANCE_STATEMENT_TIMEOUT_MS) in timeout_calls[0]
-    assert any(
-        "DELETE FROM mlpa_user_capacity_identities" in call.args[0]
-        for call in conn.execute.call_args_list
+async def test_sweep_loop_logs_failure_and_recounts_until_success(mocker):
+    """A failed pass only logs, and the forced recount carries to the next pass."""
+    service = AppAttestPGService(MagicMock())
+    service.expire_inactive_claims = AsyncMock(
+        side_effect=[RuntimeError("statement timeout"), None, None]
     )
-
-
-async def test_ensure_capacity_state_sweep_failure_is_best_effort(mocker):
-    """The seed is fatal, the sweep only logs, so startup still completes."""
-    conn = _mock_maintenance_conn()
-
-    async def execute(sql, *_args):
-        if "DELETE FROM mlpa_user_capacity_identities" in sql:
-            raise RuntimeError("statement timeout")
-        return "UPDATE 1"
-
-    conn.execute = AsyncMock(side_effect=execute)
-    mocker.patch.object(PGService, "pool", new=_mock_pool(conn))
+    mocker.patch(
+        "mlpa.core.services.app_attest_pg_service.asyncio.sleep",
+        AsyncMock(side_effect=[None, None, asyncio.CancelledError()]),
+    )
     log_error = mocker.patch("mlpa.core.services.app_attest_pg_service.logger.error")
 
-    await AppAttestPGService(MagicMock()).ensure_capacity_state()
+    with pytest.raises(asyncio.CancelledError):
+        await service.run_capacity_sweeps()
 
-    assert any(
-        "INSERT INTO mlpa_user_capacity " in call.args[0]
-        for call in conn.execute.call_args_list
-    ), "seed must run before the best-effort sweep"
+    assert [
+        c.kwargs["recount"] for c in service.expire_inactive_claims.await_args_list
+    ] == [
+        True,
+        True,
+        False,
+    ]
     log_error.assert_called_once()
     assert "capacity sweep failed" in log_error.call_args.args[0].lower()
 

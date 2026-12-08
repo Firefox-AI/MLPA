@@ -1,4 +1,5 @@
 import asyncio
+from typing import Literal
 
 from fastapi import HTTPException
 
@@ -128,27 +129,17 @@ class AppAttestPGService(PGService):
 
     async def ensure_capacity_state(self) -> None:
         """
-        Seed the user and guest capacity rows, then sweep inactive claims.
+        Seed the user and guest capacity rows. run_capacity_sweeps does the rest.
 
         The user seed is fatal on failure: without the row every admission 500s,
         so we let it crash startup. The guest seed only logs, so a missed
         c41d7e2a9f10 migration (CHECK id = 1) breaks guests, not every pod.
-        The sweep is best-effort: if it fails the row still holds a stale
-        count and admissions keep working.
         """
         await self._seed_capacity_row(USER_CAPACITY_ID)
         try:
             await self._seed_capacity_row(GUEST_CAPACITY_ID)
         except Exception as e:
             logger.error(f"Guest capacity seed failed, is alembic at head? {e}")
-
-        try:
-            await self.expire_inactive_claims()
-        except Exception as e:
-            logger.error(
-                f"Capacity sweep failed; serving with last-known "
-                f"current_identities count: {e}"
-            )
 
     async def _seed_capacity_row(self, capacity_id: int) -> None:
         _enforced, max_identities, _types = capacity_settings(capacity_id)
@@ -165,11 +156,13 @@ class AppAttestPGService(PGService):
                 max_identities,
             )
 
-    async def expire_inactive_claims(self) -> None:
+    async def expire_inactive_claims(self, recount: bool = False) -> None:
         """
         Free claims not seen for MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS, then set
         current_identities to the remaining claims, for both capacity rows.
 
+        Admit/release keep the counter in step, so the recount (a COUNT under
+        the capacity row lock) runs only when claims expired, or when asked.
         Every pod runs this, the capacity row lock serializes the recounts.
         """
         for capacity_id, pool in CAPACITY_POOLS.items():
@@ -188,9 +181,10 @@ class AppAttestPGService(PGService):
                     capacity_id,
                     env.MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS,
                 )
-            metrics.capacity_claims_expired_total.labels(pool=pool).inc(
-                int(status.split()[-1])
-            )
+            expired = int(status.split()[-1])
+            metrics.capacity_claims_expired_total.labels(pool=pool).inc(expired)
+            if not (expired or recount):
+                continue
             async with self.statement_timeout(
                 env.PG_MAINTENANCE_STATEMENT_TIMEOUT_MS
             ) as conn:
@@ -213,13 +207,19 @@ class AppAttestPGService(PGService):
                 )
 
     async def run_capacity_sweeps(self) -> None:
-        """Background loop for expire_inactive_claims, cancelled on shutdown."""
+        """Background loop for expire_inactive_claims, cancelled on shutdown.
+
+        The first pass always recounts, to repair drift (e.g. from an older
+        image's reconcile). Until it succeeds, admissions use the stored count.
+        """
+        recount = True
         while True:
-            await asyncio.sleep(CAPACITY_SWEEP_INTERVAL_S)
             try:
-                await self.expire_inactive_claims()
+                await self.expire_inactive_claims(recount=recount)
+                recount = False
             except Exception as e:
                 logger.error(f"Capacity sweep failed: {e!r}")
+            await asyncio.sleep(CAPACITY_SWEEP_INTERVAL_S)
 
     async def admit_managed_base_identity(
         self, base_identity: str, capacity_id: int = USER_CAPACITY_ID
@@ -365,15 +365,16 @@ class AppAttestPGService(PGService):
             return True
         # A rejection loads None, which is not cached, so the next request
         # retries in case a slot freed up.
-        active = await self._active_claims.get(
-            f"{capacity_id}:{base_identity}",
-            lambda: self._touch_or_admit(base_identity, capacity_id),
+        return bool(
+            await self._active_claims.get(
+                f"{capacity_id}:{base_identity}",
+                lambda: self._touch_or_admit(base_identity, capacity_id),
+            )
         )
-        return active is True
 
     async def _touch_or_admit(
         self, base_identity: str, capacity_id: int
-    ) -> bool | None:
+    ) -> Literal[True] | None:
         status = await self.pool.execute(
             """
             UPDATE mlpa_user_capacity_identities
@@ -426,7 +427,7 @@ class AppAttestPGService(PGService):
         """
         Managed signup capacity: distinct base identities with any capped service type row,
         plus the guest counter (row 2).
-        Mirrors mlpa_user_capacity / mlpa_user_capacity_identities (updated at startup and on admit/release).
+        Mirrors mlpa_user_capacity / mlpa_user_capacity_identities (updated on admit/release and by the sweep).
         """
         try:
             rows = await self.pool.fetch(

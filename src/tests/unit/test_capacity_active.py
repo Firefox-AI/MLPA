@@ -34,14 +34,6 @@ async def test_mark_active_touches_once_per_interval(service):
     service.admit_managed_base_identity.assert_not_awaited()
 
 
-async def test_mark_active_readmits_expired_claim(service):
-    service.pg.execute.return_value = "UPDATE 0"
-
-    assert await service.mark_active("u1", USER_CAPACITY_ID) is True
-
-    service.admit_managed_base_identity.assert_awaited_once_with("u1", USER_CAPACITY_ID)
-
-
 async def test_mark_active_rejection_is_not_cached(service):
     service.pg.execute.return_value = "UPDATE 0"
     service.admit_managed_base_identity.return_value = (False, False)
@@ -51,6 +43,7 @@ async def test_mark_active_rejection_is_not_cached(service):
     assert await service.mark_active("u1", USER_CAPACITY_ID) is True
 
     assert service.admit_managed_base_identity.await_count == 2
+    service.admit_managed_base_identity.assert_awaited_with("u1", USER_CAPACITY_ID)
 
 
 async def test_mark_active_skips_db_when_cap_off(service, mocker):
@@ -61,7 +54,7 @@ async def test_mark_active_skips_db_when_cap_off(service, mocker):
     service.pg.execute.assert_not_awaited()
 
 
-async def test_sweep_deletes_by_window_then_recounts_under_lock(mocker, metrics_spy):
+def _sweep_conn(mocker, deleted: str) -> list[str]:
     steps: list[str] = []
     conn = MagicMock()
     conn.transaction.return_value.__aenter__ = AsyncMock(return_value=None)
@@ -71,7 +64,7 @@ async def test_sweep_deletes_by_window_then_recounts_under_lock(mocker, metrics_
         if "DELETE FROM mlpa_user_capacity_identities" in sql:
             assert args == (args[0], env.MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS)
             steps.append(f"delete:{args[0]}")
-            return "DELETE 3"
+            return deleted
         if "UPDATE mlpa_user_capacity\n" in sql:
             steps.append(f"recount:{args[0]}")
         return "OK"
@@ -87,6 +80,11 @@ async def test_sweep_deletes_by_window_then_recounts_under_lock(mocker, metrics_
     pool = MagicMock()
     pool.acquire.return_value = acquire_cm
     mocker.patch.object(PGService, "pool", new=pool)
+    return steps
+
+
+async def test_sweep_deletes_by_window_then_recounts_under_lock(mocker, metrics_spy):
+    steps = _sweep_conn(mocker, "DELETE 3")
 
     await AppAttestPGService(MagicMock()).expire_inactive_claims()
 
@@ -100,6 +98,19 @@ async def test_sweep_deletes_by_window_then_recounts_under_lock(mocker, metrics_
     ]
     assert metrics_spy.value("capacity_claims_expired_total", pool="user") == 3
     assert metrics_spy.value("capacity_claims_expired_total", pool="guest") == 3
+
+
+async def test_sweep_skips_recount_when_nothing_expired(mocker):
+    steps = _sweep_conn(mocker, "DELETE 0")
+    service = AppAttestPGService(MagicMock())
+
+    await service.expire_inactive_claims()
+    assert steps == [f"delete:{USER_CAPACITY_ID}", f"delete:{GUEST_CAPACITY_ID}"]
+
+    steps.clear()
+    await service.expire_inactive_claims(recount=True)
+    assert f"recount:{USER_CAPACITY_ID}" in steps
+    assert f"recount:{GUEST_CAPACITY_ID}" in steps
 
 
 async def test_existing_user_rejected_when_expired_and_cap_full(mocker):

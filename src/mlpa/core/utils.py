@@ -197,7 +197,7 @@ def clamp_request_method(method: str) -> str:
     return normalized if normalized in KNOWN_HTTP_METHODS else "INVALID"
 
 
-def _capacity_full(capacity_id: int) -> HTTPException:
+def capacity_full(capacity_id: int) -> HTTPException:
     return HTTPException(
         status_code=403,
         detail={
@@ -240,7 +240,7 @@ async def get_or_create_user(user_id: str):
                     base_identity=base_identity, capacity_id=capacity_id
                 )
                 if not admitted:
-                    raise _capacity_full(capacity_id)
+                    raise capacity_full(capacity_id)
                 if newly_claimed:
                     claimed_capacity_id = capacity_id
 
@@ -278,7 +278,7 @@ async def get_or_create_user(user_id: str):
                 logger.warning(f"Capacity touch failed for {base_identity}: {e!r}")
                 active = True
             if not active:
-                raise _capacity_full(capacity_id)
+                raise capacity_full(capacity_id)
         return [db_user, False]
     except HTTPException:
         raise

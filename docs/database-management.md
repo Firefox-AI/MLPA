@@ -292,6 +292,7 @@ The `lifespan` in `run.py` does two DB things on boot:
 
 1. `litellm_pg.create_budget()` - upsert all budget tiers from config.
 2. `app_attest_pg.ensure_capacity_state()` - seed the singleton capacity row
-   (fatal if it fails, without the row every admission 500s), then sweep inactive
-   claims (best-effort, if it fails the row keeps a stale count and admissions
-   still work). After that `run_capacity_sweeps` repeats the sweep every 10 min.
+   (fatal if it fails, without the row every admission 500s). Then
+   `run_capacity_sweeps` starts in the background: it sweeps inactive claims right
+   away and every 10 min after. The first pass always recounts, later ones only
+   when claims expired. A failed pass only logs, admissions keep the stored count.
