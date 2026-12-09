@@ -1,7 +1,7 @@
 """Capacity: sweep as a SQL function, so a k8s CronJob runs it
 
 Revision ID: a7d4e2c91b38
-Revises: e5b8c2f17a90
+Revises: f3c9a1d4b7e2
 Create Date: 2026-12-09
 
 """
@@ -10,22 +10,15 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision = "a7d4e2c91b38"
-down_revision = "e5b8c2f17a90"
+down_revision = "f3c9a1d4b7e2"
 branch_labels = None
 depends_on = None
 
 
 def upgrade() -> None:
-    # Nullable without default, so this is metadata-only. NULL last_swept_at =
-    # never swept, sweep_window_seconds is seeded by MLPA on startup.
-    # The ACCESS EXCLUSIVE lock would queue every admission behind it while it
-    # waits, so give up fast and let the deploy retry instead.
+    # Nullable without default, so this is metadata-only. MLPA seeds it on startup.
     op.execute("SET LOCAL lock_timeout = '3s'")
-    op.execute(
-        "ALTER TABLE mlpa_user_capacity"
-        " ADD COLUMN last_swept_at TIMESTAMPTZ,"
-        " ADD COLUMN sweep_window_seconds INTEGER"
-    )
+    op.execute("ALTER TABLE mlpa_user_capacity ADD COLUMN sweep_window_seconds INTEGER")
     # Locks the capacity row before any claim row (same order as admission, so
     # no deadlock). The DELETE and the decrement are one transaction, and
     # count(*) only has the rows this DELETE removed, so the counter can't drift.
@@ -65,7 +58,4 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.execute("DROP FUNCTION IF EXISTS mlpa_expire_inactive_claims(integer)")
-    op.execute(
-        "ALTER TABLE mlpa_user_capacity"
-        " DROP COLUMN last_swept_at, DROP COLUMN sweep_window_seconds"
-    )
+    op.execute("ALTER TABLE mlpa_user_capacity DROP COLUMN sweep_window_seconds")
