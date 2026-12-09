@@ -880,13 +880,11 @@ class Env(BaseSettings):
     # Reaps sessions left idle mid-transaction (releasing their locks). Keep this
     # >= statement_timeout, since a transaction can legitimately span round-trips.
     PG_IDLE_IN_TX_TIMEOUT_MS: int = 10000
-    # Raised budget for the capacity sweep (bulk DELETE + COUNT), applied per-transaction via SET LOCAL.
-    PG_MAINTENANCE_STATEMENT_TIMEOUT_MS: int = 30000
     # Raised budget for admin reads that full-scan the user table (listing, counts).
     PG_ADMIN_READ_TIMEOUT_MS: int = 15000
     # Optional asyncpg client-side timeout (seconds, None = off). Unlike the SET
     # LOCAL budgets above, this one isn't relaxed by them, so keep it above
-    # PG_MAINTENANCE_STATEMENT_TIMEOUT_MS or it'll cancel those queries.
+    # PG_ADMIN_READ_TIMEOUT_MS or it'll cancel those queries.
     PG_COMMAND_TIMEOUT_S: float | None = None
     # Per-pod cache of existing LiteLLM end users read on every inference request
     # (0 = off). A block/unblock takes up to this long to reach other pods.

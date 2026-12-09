@@ -196,7 +196,7 @@ class PrometheusMetrics:
     capacity_current_identities: Gauge
     capacity_max_identities: Gauge
     capacity_enforced: Gauge
-    capacity_claims_expired_total: Counter
+    capacity_last_swept_timestamp: Gauge
     guest_enabled: Gauge
     guest_tokens_issued_total: Counter
     guest_refresh_too_old_total: Counter
@@ -372,9 +372,9 @@ def build_metrics(registry: CollectorRegistry = REGISTRY) -> PrometheusMetrics:
             ["pool"],
             registry=registry,
         ),
-        capacity_claims_expired_total=Counter(
-            "mlpa_capacity_claims_expired_total",
-            "Capacity slots freed by the sweep because the identity was inactive for MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS (pool=user|guest).",
+        capacity_last_swept_timestamp=Gauge(
+            "mlpa_capacity_last_swept_timestamp_seconds",
+            "Unix time of the last inactive-claim sweep (mlpa_user_capacity.last_swept_at), from the DB on each scrape. Alert when it gets old (pool=user|guest).",
             ["pool"],
             registry=registry,
         ),

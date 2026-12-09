@@ -142,47 +142,12 @@ async def test_list_users_uses_admin_read_timeout(mocker):
     assert str(env.PG_ADMIN_READ_TIMEOUT_MS) in timeout_calls[0]
 
 
-async def test_sweep_loop_recounts_each_pool_until_swept(mocker):
-    """A failed or lost pass keeps the recount pending for that pool."""
-    service = AppAttestPGService(MagicMock())
-    recounts: list[set[int]] = []
-    results = [
-        RuntimeError("statement timeout"),
-        set(),
-        {GUEST_CAPACITY_ID},
-        {USER_CAPACITY_ID, GUEST_CAPACITY_ID},
-        {USER_CAPACITY_ID},
-    ]
-
-    async def sweep(recount):
-        recounts.append(set(recount))
-        result = results.pop(0)
-        if isinstance(result, Exception):
-            raise result
-        return result
-
-    service.expire_inactive_claims = sweep
-    mocker.patch(
-        "mlpa.core.services.app_attest_pg_service.asyncio.sleep",
-        AsyncMock(side_effect=[None, None, None, None, asyncio.CancelledError()]),
-    )
-    log_error = mocker.patch("mlpa.core.services.app_attest_pg_service.logger.error")
-
-    with pytest.raises(asyncio.CancelledError):
-        await service.run_capacity_sweeps()
-
-    both = {USER_CAPACITY_ID, GUEST_CAPACITY_ID}
-    assert recounts == [both, both, both, {USER_CAPACITY_ID}, set()]
-    assert log_error.call_count == 1
-    assert "capacity sweep failed" in log_error.call_args.args[0].lower()
-
-
 async def test_ensure_capacity_state_guest_seed_failure_is_logged(mocker):
     """Guest row seed failing (e.g. old CHECK id = 1) must not crash startup."""
     conn = _mock_maintenance_conn()
 
     async def execute(sql, *args):
-        if "INSERT INTO mlpa_user_capacity " in sql and args[0] == 2:
+        if "max_identities" in sql and args[0] == 2:
             raise RuntimeError("violates check constraint")
         return "DELETE 0"
 

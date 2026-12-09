@@ -69,7 +69,6 @@ async def lifespan(app: FastAPI):
     litellm_connected = False
     app_attest_connected = False
     redis_connected = False
-    capacity_sweeps: asyncio.Task | None = None
     try:
         get_http_client()
         await litellm_pg.connect()
@@ -84,12 +83,9 @@ async def lifespan(app: FastAPI):
 
         await litellm_pg.create_budget()
         await app_attest_pg.ensure_capacity_state()
-        capacity_sweeps = asyncio.create_task(app_attest_pg.run_capacity_sweeps())
 
         yield
     finally:
-        if capacity_sweeps is not None:
-            capacity_sweeps.cancel()
         if app_attest_connected:
             await app_attest_pg.disconnect()
         if litellm_connected:

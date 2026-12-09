@@ -213,9 +213,6 @@ class MockAppAttestPGService:
         admitted, _ = await self.admit_managed_base_identity(base_identity, capacity_id)
         return admitted
 
-    async def run_capacity_sweeps(self):
-        pass
-
     async def refresh_capacity_gauges(self):
         pass
 

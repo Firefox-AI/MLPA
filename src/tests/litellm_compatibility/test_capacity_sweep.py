@@ -28,7 +28,7 @@ async def app_attest(mocker):
                 f"CREATE TABLE {schema}.{table} (LIKE public.{table} INCLUDING ALL)"
             )
         svc.pg = await asyncpg.create_pool(
-            svc.db_url, server_settings={"search_path": schema}
+            svc.db_url, server_settings={"search_path": f"{schema}, public"}
         )
         await svc.ensure_capacity_state()
         yield svc
@@ -66,12 +66,17 @@ async def _state(svc, capacity_id: int) -> tuple[set[str], int]:
     return {r["base_identity"] for r in names}, current
 
 
-async def test_sweep_frees_expired_claims_per_pool_under_lease(app_attest):
+async def _sweep(svc, capacity_id: int) -> int:
+    return await svc.pool.fetchval(
+        "SELECT mlpa_expire_inactive_claims($1)", capacity_id
+    )
+
+
+async def test_sweep_frees_expired_claims_per_pool(app_attest):
     for capacity_id in POOLS:
         await _seed(app_attest, capacity_id, f"expired-{capacity_id}", 5500)
         await _seed(app_attest, capacity_id, f"grace-{capacity_id}", 5300)
         await _seed(app_attest, capacity_id, f"fresh-{capacity_id}", 60)
-    # Counters start at the true count, and the lease is free.
     await app_attest.pool.execute(
         """
         UPDATE mlpa_user_capacity c SET last_swept_at = NULL,
@@ -80,29 +85,21 @@ async def test_sweep_frees_expired_claims_per_pool_under_lease(app_attest):
         """
     )
 
-    assert await app_attest.expire_inactive_claims() == set(POOLS)
-
     for capacity_id in POOLS:
+        assert await _sweep(app_attest, capacity_id) == 1
         names, current = await _state(app_attest, capacity_id)
         assert names == {f"grace-{capacity_id}", f"fresh-{capacity_id}"}
         assert current == 2
-
-    # Lease is held for 10 min: a second pass (any pod) does nothing.
-    await _seed(app_attest, USER_CAPACITY_ID, "expired-again", 5500)
-    assert await app_attest.expire_inactive_claims() == set()
-    names, _ = await _state(app_attest, USER_CAPACITY_ID)
-    assert "expired-again" in names
+        assert await app_attest.pool.fetchval(
+            "SELECT last_swept_at IS NOT NULL FROM mlpa_user_capacity WHERE id = $1",
+            capacity_id,
+        )
 
 
-async def test_recount_repairs_only_the_asked_pool(app_attest):
-    await _seed(app_attest, USER_CAPACITY_ID, "fresh", 60)
+async def test_sweep_fails_loudly_when_row_not_seeded(app_attest):
     await app_attest.pool.execute(
-        "UPDATE mlpa_user_capacity SET last_swept_at = NULL, current_identities = 999"
+        "UPDATE mlpa_user_capacity SET sweep_window_seconds = NULL WHERE id = $1",
+        USER_CAPACITY_ID,
     )
-
-    assert await app_attest.expire_inactive_claims(recount={USER_CAPACITY_ID}) == set(
-        POOLS
-    )
-
-    assert (await _state(app_attest, USER_CAPACITY_ID))[1] == 1
-    assert (await _state(app_attest, GUEST_CAPACITY_ID))[1] == 999
+    with pytest.raises(asyncpg.RaiseError, match="not seeded"):
+        await _sweep(app_attest, USER_CAPACITY_ID)

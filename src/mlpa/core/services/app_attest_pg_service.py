@@ -1,5 +1,4 @@
 import asyncio
-from collections.abc import Collection
 from typing import Literal
 
 from fastapi import HTTPException
@@ -28,7 +27,6 @@ CAPACITY_TOUCH_CACHE_MAX_SIZE = 100_000
 # touches can run at once per pod (more fail open right away).
 CAPACITY_TOUCH_TIMEOUT_S = 3.0
 CAPACITY_TOUCH_MAX_LOADING = 100
-CAPACITY_SWEEP_INTERVAL_S = 600
 
 
 class AppAttestPGService(PGService):
@@ -137,7 +135,8 @@ class AppAttestPGService(PGService):
 
     async def ensure_capacity_state(self) -> None:
         """
-        Seed the user and guest capacity rows. run_capacity_sweeps does the rest.
+        Seed the user and guest capacity rows. The sweep runs outside MLPA
+        (mlpa_expire_inactive_claims, see docs/database-management.md).
 
         The user seed is fatal on failure: without the row every admission 500s,
         so we let it crash startup. The guest seed only logs, so a missed
@@ -154,111 +153,20 @@ class AppAttestPGService(PGService):
         async with self.pool.acquire() as conn:
             await conn.execute(
                 """
-                INSERT INTO mlpa_user_capacity (id, max_identities, current_identities)
-                VALUES ($1, $2, 0)
+                INSERT INTO mlpa_user_capacity
+                    (id, max_identities, current_identities, sweep_window_seconds)
+                VALUES ($1, $2, 0, $3)
                 ON CONFLICT (id) DO UPDATE SET
                     max_identities = EXCLUDED.max_identities,
+                    sweep_window_seconds = EXCLUDED.sweep_window_seconds,
                     updated_at = NOW()
                 """,
                 capacity_id,
                 max_identities,
+                # last_seen_at lags the last request by up to one touch
+                # interval (cached touches), so give that much grace.
+                env.MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS + self._touch_ttl_s,
             )
-
-    async def expire_inactive_claims(self, recount: Collection[int] = ()) -> set[int]:
-        """
-        Free claims not seen for MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS and take
-        them off current_identities, for both capacity rows.
-
-        Every pod calls this, but only the pod that takes the row's lease
-        (last_swept_at older than CAPACITY_SWEEP_INTERVAL_S) sweeps it, so it's
-        one sweep per interval for the whole cluster. The lease is taken in the
-        sweep's transaction: it locks the capacity row before any claim row
-        (same order as admission, so no deadlock), and a failed sweep rolls the
-        lease back so another pod can retry. The DELETE and the decrement are
-        one statement, so the counter can't drift. Capacity ids in recount
-        also get the counter repaired with a full COUNT.
-
-        Returns the capacity ids this pod swept (and recounted, if asked).
-        """
-        swept: set[int] = set()
-        for capacity_id, pool in CAPACITY_POOLS.items():
-            try:
-                async with self.statement_timeout(
-                    env.PG_MAINTENANCE_STATEMENT_TIMEOUT_MS
-                ) as conn:
-                    won = await conn.fetchval(
-                        """
-                        UPDATE mlpa_user_capacity SET last_swept_at = NOW()
-                        WHERE id = $1
-                          AND (last_swept_at IS NULL
-                               OR last_swept_at < NOW() - make_interval(secs => $2::int))
-                        RETURNING 1
-                        """,
-                        capacity_id,
-                        CAPACITY_SWEEP_INTERVAL_S,
-                    )
-                    if not won:
-                        continue
-                    # A claim touched meanwhile no longer matches the DELETE, and
-                    # one released meanwhile isn't counted twice: RETURNING only
-                    # has the rows this DELETE removed.
-                    expired = await conn.fetchval(
-                        """
-                        WITH expired AS (
-                            DELETE FROM mlpa_user_capacity_identities
-                            WHERE capacity_id = $1
-                              AND COALESCE(last_seen_at, created_at)
-                                  < NOW() - make_interval(secs => $2::int)
-                            RETURNING 1
-                        )
-                        UPDATE mlpa_user_capacity
-                        SET current_identities = GREATEST(
-                                current_identities - (SELECT count(*) FROM expired), 0
-                            ),
-                            updated_at = NOW()
-                        WHERE id = $1
-                        RETURNING (SELECT count(*) FROM expired)
-                        """,
-                        capacity_id,
-                        # last_seen_at lags the last request by up to one touch
-                        # interval (cached touches), so give that much grace.
-                        env.MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS + self._touch_ttl_s,
-                    )
-                    if capacity_id in recount:
-                        await conn.execute(
-                            """
-                            UPDATE mlpa_user_capacity
-                            SET current_identities = (
-                                    SELECT COUNT(*) FROM mlpa_user_capacity_identities
-                                    WHERE capacity_id = $1
-                                ),
-                                updated_at = NOW()
-                            WHERE id = $1
-                            """,
-                            capacity_id,
-                        )
-            except Exception as e:
-                logger.error(f"Capacity sweep failed for pool={pool}: {e!r}")
-                continue
-            swept.add(capacity_id)
-            metrics.capacity_claims_expired_total.labels(pool=pool).inc(expired or 0)
-        return swept
-
-    async def run_capacity_sweeps(self) -> None:
-        """Background loop for expire_inactive_claims, cancelled on shutdown.
-
-        Each pool is recounted once per pod, on the first sweep this pod wins
-        and finishes, to repair drift (e.g. from an older image's reconcile).
-        """
-        pending_recount = set(CAPACITY_POOLS)
-        while True:
-            try:
-                pending_recount -= await self.expire_inactive_claims(
-                    recount=pending_recount
-                )
-            except Exception as e:
-                logger.error(f"Capacity sweep failed: {e!r}")
-            await asyncio.sleep(CAPACITY_SWEEP_INTERVAL_S)
 
     async def admit_managed_base_identity(
         self, base_identity: str, capacity_id: int = USER_CAPACITY_ID
@@ -462,7 +370,8 @@ class AppAttestPGService(PGService):
     async def _refresh_capacity_rows(self) -> None:
         try:
             rows = await self.pool.fetch(
-                "SELECT id, max_identities, current_identities FROM mlpa_user_capacity"
+                "SELECT id, max_identities, current_identities, last_swept_at"
+                " FROM mlpa_user_capacity"
             )
         except Exception as e:
             logger.error(f"Capacity gauge refresh failed: {e!r}")
@@ -477,6 +386,10 @@ class AppAttestPGService(PGService):
             metrics.capacity_current_identities.labels(pool=pool).set(
                 row["current_identities"]
             )
+            if row["last_swept_at"] is not None:
+                metrics.capacity_last_swept_timestamp.labels(pool=pool).set(
+                    row["last_swept_at"].timestamp()
+                )
 
     async def get_signup_cap_status(self) -> dict:
         """

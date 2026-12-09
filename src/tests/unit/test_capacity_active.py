@@ -49,27 +49,6 @@ async def test_mark_active_rejection_is_not_cached(service):
     service.admit_managed_base_identity.assert_awaited_with("u1", USER_CAPACITY_ID)
 
 
-async def test_sweep_failure_in_one_pool_still_sweeps_the_other(mocker, metrics_spy):
-    conn = AsyncMock()
-    conn.fetchval.side_effect = [1, 2]  # guest: lease won, 2 claims expired
-    calls = 0
-
-    @asynccontextmanager
-    async def statement_timeout(_ms):
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            raise RuntimeError("deadlock detected")
-        yield conn
-
-    service = AppAttestPGService(MagicMock())
-    service.statement_timeout = statement_timeout
-    mocker.patch("mlpa.core.services.app_attest_pg_service.logger.error")
-
-    assert await service.expire_inactive_claims() == {GUEST_CAPACITY_ID}
-    assert metrics_spy.value("capacity_claims_expired_total", pool="guest") == 2
-
-
 async def test_mark_active_fails_open_when_touch_raises(service):
     service.pg.execute.side_effect = ConnectionError("db down")
 
