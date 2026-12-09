@@ -17,6 +17,9 @@ depends_on = None
 
 def upgrade() -> None:
     # Nullable without default, so this is metadata-only. NULL = never swept.
+    # The ACCESS EXCLUSIVE lock would queue every admission behind it while it
+    # waits, so give up fast and let the deploy retry instead.
+    op.execute("SET LOCAL lock_timeout = '3s'")
     op.execute("ALTER TABLE mlpa_user_capacity ADD COLUMN last_swept_at TIMESTAMPTZ")
 
 

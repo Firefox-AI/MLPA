@@ -27,7 +27,8 @@ else
 fi
 
 echo "[mlpa-appattest-migrate] Running Alembic upgrade head (Alembic messages follow)..."
-alembic --raiseerr -c alembic.ini -x sqlalchemy.url="${APP_ATTEST_DATABASE_URL}" upgrade head 2>&1
+PGOPTIONS="${PGOPTIONS:-} -c statement_timeout=5min" \
+  alembic --raiseerr -c alembic.ini -x sqlalchemy.url="${APP_ATTEST_DATABASE_URL}" upgrade head 2>&1
 
 echo "[mlpa-appattest-migrate] Seeding mlpa_user_capacity max_identities=${MLPA_MAX_SIGNED_IN_USERS}"
 psql -d "${APP_ATTEST_DB_NAME}" -c "
