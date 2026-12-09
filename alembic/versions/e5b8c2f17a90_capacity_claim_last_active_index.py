@@ -21,7 +21,8 @@ def upgrade() -> None:
     with op.get_context().autocommit_block():
         # An interrupted CONCURRENTLY build leaves an INVALID index that
         # IF NOT EXISTS would skip, so drop it first.
-        invalid = (
+        # Offline --sql mode can't query the catalog; skip the check there.
+        invalid = not op.get_context().as_sql and (
             op.get_bind()
             .exec_driver_sql(
                 """

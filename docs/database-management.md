@@ -110,7 +110,7 @@ only for the few queries that legitimately need longer.
 | `PG_STATEMENT_TIMEOUT_MS` | 3000 (3s) | pool default, every query unless raised |
 | `PG_IDLE_IN_TX_TIMEOUT_MS` | 10000 (10s) | reaps sessions left idle mid-transaction |
 | `PG_ADMIN_READ_TIMEOUT_MS` | 15000 (15s) | admin reads that full-scan the user table |
-| `PG_MAINTENANCE_STATEMENT_TIMEOUT_MS` | 30000 (30s) | capacity sweep (bulk DELETE + decrement, startup recount) |
+| `PG_MAINTENANCE_STATEMENT_TIMEOUT_MS` | 30000 (30s) | capacity sweep (bulk DELETE + decrement, per-pod recount) |
 | `MLPA_ADMISSION_LOCK_TIMEOUT_MS` | 5000 (5s) | `lock_timeout` for the capacity row `FOR UPDATE` |
 | `PG_COMMAND_TIMEOUT_S` | None | optional asyncpg client-side backstop, off by default |
 
@@ -142,7 +142,7 @@ Two ways:
 |--------|---------|
 | default 3s | challenge + key CRUD, `get_user`, `update_user_budget`, `block_user`, `create_budget` upsert, `has_managed_user_rows` (PK lookup) |
 | admin-read 15s | `list_users` (COUNT(*) + deep OFFSET), `count_users_by_service_type` (GROUP BY `split_part`) |
-| maintenance 30s | `expire_inactive_claims` (DELETE + decrement, uses `ix_capacity_identities_last_active`; full COUNT only on the startup recount) |
+| maintenance 30s | `expire_inactive_claims` (DELETE + decrement, uses `ix_capacity_identities_last_active`; full COUNT only on the per-pod recount) |
 | admission 8s | `admit_managed_base_identity`, `maybe_release_managed_base_identity_if_no_managed_users` |
 
 The admin-read and maintenance ones all hit the same problem: the `user_id` is
@@ -218,11 +218,12 @@ inherit the role default with no per-job override available.
 
 `run_capacity_sweeps` runs on every pod and calls `expire_inactive_claims`
 every 10 min (`CAPACITY_SWEEP_INTERVAL_S`). It frees claims not seen within
-`MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS` and keeps `current_identities` in step.
+`MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS` (plus grace, see below) and keeps `current_identities` in step.
 
 How it works (lease + decrement):
 
-1. Each pod tries to take the lease for each capacity row:
+1. Each pod tries to take the lease for each capacity row, as the first
+   statement of the sweep transaction:
    `UPDATE mlpa_user_capacity SET last_swept_at = NOW() WHERE id = $1 AND
    last_swept_at < NOW() - 10 min RETURNING 1`. Only the pod that gets the row
    back sweeps, the rest skip. So it's one sweep per 10 min for the whole
@@ -233,43 +234,25 @@ How it works (lease + decrement):
    The DELETE and the decrement commit together, so the counter can't drift.
    A claim touched meanwhile no longer matches the DELETE, and a claim released
    meanwhile isn't counted twice.
-3. The first pass after startup also runs a full `COUNT(*)` to repair drift,
-   only if that pod wins the lease. A rollout of many pods recounts about once.
+3. Each pod also runs a full `COUNT(*)` to repair drift, once per pool, on the
+   first sweep it wins and finishes for that pool. Until then the recount stays
+   pending for that pod.
 
-The lease is taken in its own statement, before the sweep. If the sweep then
-fails, nobody sweeps until the lease is free again (10 min). That's fine, the
-sweep is atomic, so a failed pass leaves nothing half done.
+The lease and the sweep share one transaction. The lease locks the capacity
+row before any claim row, the same order as admission, so they can't
+deadlock. If the sweep fails, the lease rolls back too and another pod can
+sweep on its next pass. A failure in one pool doesn't skip the other.
 
-### Why not a simpler sweep
+The cutoff is `MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS` plus one touch interval
+(24h, or half the window if shorter). `last_seen_at` is bumped at most once
+per touch interval per pod, so it can lag the last request by that much.
 
-We benchmarked 3 versions against a local Postgres 17 (Docker on a laptop) with
-50 simulated pods, time sped up 60x (600s interval -> 10s, 30d window -> 12h)
-so each pass finds about as many expired claims as in prod, and new users
-signing up at the same time:
+### Why the lease
 
-- **naive**: every pod, every pass, DELETEs expired claims and, if it deleted
-  any, recounts with a full `COUNT(*)` while holding the capacity row lock that
-  signups need. With 50 pods that's a DELETE every ~12s, and the COUNT runs on
-  most passes and gets slower as users grow.
-- **lease**: the lease from step 1, then the naive pass. One sweep per 10 min,
-  but that one `COUNT(*)` still grows with users.
-- **lease + decrement**: what MLPA runs, steps 1 and 2.
-
-| Variant | Claims | DB ms / 10 min | Full COUNTs / 10 min | Slowest sweep stmt | Signup p99 |
-|---|---|---|---|---|---|
-| naive | 100k | 204 | 18.0 | 50.6 ms | 14.3 ms |
-| lease | 100k | 58 | 0.8 | 10.3 ms | 13.9 ms |
-| lease + decrement | 100k | 68 | 0 | 14.8 ms | 20.2 ms |
-| naive | 1M | 1922 | 39.5 | 84.1 ms | 52.7 ms |
-| lease | 1M | 122 | 1.0 | 59.7 ms | 20.3 ms |
-| lease + decrement | 1M | 69 | 0 | 6.5 ms | 21.5 ms |
-
-At 1M claims naive uses ~28x more DB time than lease + decrement, and its
-signup p99 is ~2.5x higher because the COUNT holds the row lock. Lease + decrement
-stays flat as users grow, its cost depends on how many claims expire, not on
-how many exist. All runs ended with the counter equal to the real `count(*)`.
-The ~6 ms signup p99 gap between the two lease versions is noise. Compare the
-versions with each other, the absolute ms on CloudSQL will be different.
+Without it every pod sweeps every pass, and a full `COUNT(*)` holding the
+capacity row lock grows with users. Benchmarks for the naive, lease, and
+lease + decrement versions are in
+[PR #357](https://github.com/Firefox-AI/MLPA/pull/357).
 
 ## Migrations
 

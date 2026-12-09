@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from mlpa.core.config import Env, env
+from mlpa.core.config import GUEST_CAPACITY_ID, USER_CAPACITY_ID, Env, env
 from mlpa.core.services.app_attest_pg_service import AppAttestPGService
 from mlpa.core.services.pg_service import PGService
 
@@ -142,18 +142,26 @@ async def test_list_users_uses_admin_read_timeout(mocker):
     assert str(env.PG_ADMIN_READ_TIMEOUT_MS) in timeout_calls[0]
 
 
-async def test_sweep_loop_logs_failure_and_recounts_first_pass_only(mocker):
-    """A failed pass only logs. The sweep is one statement, so it needs no recount."""
+async def test_sweep_loop_recounts_each_pool_until_swept(mocker):
+    """A failed or lost pass keeps the recount pending for that pool."""
     service = AppAttestPGService(MagicMock())
-    service.expire_inactive_claims = AsyncMock(
-        side_effect=[
-            RuntimeError("statement timeout"),
-            None,
-            RuntimeError("lock timeout"),
-            None,
-            None,
-        ]
-    )
+    recounts: list[set[int]] = []
+    results = [
+        RuntimeError("statement timeout"),
+        set(),
+        {GUEST_CAPACITY_ID},
+        {USER_CAPACITY_ID, GUEST_CAPACITY_ID},
+        {USER_CAPACITY_ID},
+    ]
+
+    async def sweep(recount):
+        recounts.append(set(recount))
+        result = results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    service.expire_inactive_claims = sweep
     mocker.patch(
         "mlpa.core.services.app_attest_pg_service.asyncio.sleep",
         AsyncMock(side_effect=[None, None, None, None, asyncio.CancelledError()]),
@@ -163,10 +171,9 @@ async def test_sweep_loop_logs_failure_and_recounts_first_pass_only(mocker):
     with pytest.raises(asyncio.CancelledError):
         await service.run_capacity_sweeps()
 
-    assert [
-        c.kwargs["recount"] for c in service.expire_inactive_claims.await_args_list
-    ] == [True, False, False, False, False]
-    assert log_error.call_count == 2
+    both = {USER_CAPACITY_ID, GUEST_CAPACITY_ID}
+    assert recounts == [both, both, both, {USER_CAPACITY_ID}, set()]
+    assert log_error.call_count == 1
     assert "capacity sweep failed" in log_error.call_args.args[0].lower()
 
 

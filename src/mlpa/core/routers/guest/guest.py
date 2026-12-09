@@ -248,14 +248,7 @@ async def refresh_guest_token(authorization: str = Header("")):
         )
 
     sub = payload["sub"]
-    try:
-        active = await app_attest_pg.mark_active(sub, GUEST_CAPACITY_ID)
-    except Exception as e:
-        # Fail open, same as get_or_create_user: a DB hiccup shouldn't log
-        # guests out.
-        logger.warning(f"Capacity touch failed for guest {sub}: {e!r}")
-        active = True
-    if not active:
+    if not await app_attest_pg.mark_active(sub, GUEST_CAPACITY_ID):
         raise capacity_full(GUEST_CAPACITY_ID)
 
     metrics.guest_tokens_issued_total.labels(flow="refresh").inc()

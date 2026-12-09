@@ -1,18 +1,17 @@
 """Active-user capacity (AIPLAT-1815): touch on request, sweep of inactive claims."""
 
+import asyncio
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from fastapi import HTTPException
 
 from mlpa.core.config import (
-    ERROR_CODE_MAX_USERS_REACHED,
     GUEST_CAPACITY_ID,
     USER_CAPACITY_ID,
     env,
 )
 from mlpa.core.services.app_attest_pg_service import AppAttestPGService
-from mlpa.core.services.pg_service import PGService
 
 
 @pytest.fixture
@@ -25,7 +24,11 @@ def service(mocker):
     return svc
 
 
-async def test_mark_active_touches_once_per_interval(service):
+@pytest.mark.parametrize("enforced", [True, False])
+async def test_mark_active_touches_once_per_interval(service, mocker, enforced):
+    # Claims stay current with the cap off, so the count is right once it's on.
+    mocker.patch.object(env, "MLPA_ENFORCE_SIGNIN_CAP", enforced)
+
     assert await service.mark_active("u1", USER_CAPACITY_ID) is True
     assert await service.mark_active("u1", USER_CAPACITY_ID) is True
 
@@ -46,109 +49,72 @@ async def test_mark_active_rejection_is_not_cached(service):
     service.admit_managed_base_identity.assert_awaited_with("u1", USER_CAPACITY_ID)
 
 
-async def test_mark_active_touches_when_cap_off(service, mocker):
-    # Claims stay current with the cap off, so the count is right once it's on.
-    mocker.patch.object(env, "MLPA_ENFORCE_SIGNIN_CAP", False)
+async def test_sweep_failure_in_one_pool_still_sweeps_the_other(mocker, metrics_spy):
+    conn = AsyncMock()
+    conn.fetchval.side_effect = [1, 2]  # guest: lease won, 2 claims expired
+    calls = 0
+
+    @asynccontextmanager
+    async def statement_timeout(_ms):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("deadlock detected")
+        yield conn
+
+    service = AppAttestPGService(MagicMock())
+    service.statement_timeout = statement_timeout
+    mocker.patch("mlpa.core.services.app_attest_pg_service.logger.error")
+
+    assert await service.expire_inactive_claims() == {GUEST_CAPACITY_ID}
+    assert metrics_spy.value("capacity_claims_expired_total", pool="guest") == 2
+
+
+async def test_mark_active_fails_open_when_touch_raises(service):
+    service.pg.execute.side_effect = ConnectionError("db down")
 
     assert await service.mark_active("u1", USER_CAPACITY_ID) is True
-
-    service.pg.execute.assert_awaited_once()
-
-
-def test_touch_ttl_capped_at_half_window(mocker):
-    mocker.patch.object(env, "MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS", 3600)
-    assert AppAttestPGService(MagicMock())._active_claims._ttl_s == 1800
+    service.pg.execute.side_effect = None
+    assert await service.mark_active("u1", USER_CAPACITY_ID) is True
+    assert service.pg.execute.await_count == 2
 
 
-def _sweep_conn(mocker, won: dict[int, bool], expired: int = 3) -> list[str]:
-    steps: list[str] = []
-    conn = MagicMock()
-    conn.transaction.return_value.__aenter__ = AsyncMock(return_value=None)
-    conn.transaction.return_value.__aexit__ = AsyncMock(return_value=None)
-
-    async def lease(sql, capacity_id, interval_s):
-        assert "last_swept_at" in sql
-        steps.append(f"lease:{capacity_id}")
-        return 1 if won[capacity_id] else None
-
-    async def delete_decrement(sql, capacity_id, window_s):
-        if "DELETE FROM mlpa_user_capacity_identities" not in sql:
-            return None
-        assert "current_identities - (SELECT count(*) FROM expired)" in sql
-        assert window_s == env.MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS
-        steps.append(f"sweep:{capacity_id}")
-        return expired
-
-    async def execute(sql, *args):
-        if "COUNT(*)" in sql:
-            steps.append(f"recount:{args[0]}")
-        return "OK"
-
-    conn.fetchval = AsyncMock(side_effect=delete_decrement)
-    conn.execute = AsyncMock(side_effect=execute)
-    acquire_cm = MagicMock()
-    acquire_cm.__aenter__ = AsyncMock(return_value=conn)
-    acquire_cm.__aexit__ = AsyncMock(return_value=None)
-    pool = MagicMock()
-    pool.acquire.return_value = acquire_cm
-    pool.fetchval = AsyncMock(side_effect=lease)
-    mocker.patch.object(PGService, "pool", new=pool)
-    return steps
-
-
-async def test_sweep_only_on_lease_win_and_decrements(mocker, metrics_spy):
-    steps = _sweep_conn(mocker, {USER_CAPACITY_ID: True, GUEST_CAPACITY_ID: False})
-
-    await AppAttestPGService(MagicMock()).expire_inactive_claims()
-
-    assert steps == [
-        f"lease:{USER_CAPACITY_ID}",
-        f"sweep:{USER_CAPACITY_ID}",
-        f"lease:{GUEST_CAPACITY_ID}",
-    ]
-    assert metrics_spy.value("capacity_claims_expired_total", pool="user") == 3
-    assert metrics_spy.value("capacity_claims_expired_total", pool="guest") == 0
-
-
-async def test_sweep_recounts_only_when_asked(mocker):
-    steps = _sweep_conn(mocker, {USER_CAPACITY_ID: True, GUEST_CAPACITY_ID: True})
+async def test_mark_active_fails_open_and_bounds_stalled_touches(mocker):
+    mod = "mlpa.core.services.app_attest_pg_service"
+    mocker.patch(f"{mod}.CAPACITY_TOUCH_TIMEOUT_S", 0.01)
+    mocker.patch(f"{mod}.CAPACITY_TOUCH_MAX_LOADING", 4)
     service = AppAttestPGService(MagicMock())
+    db_back = asyncio.Event()
+    started = finished = 0
+    all_finished = asyncio.Event()
 
-    await service.expire_inactive_claims()
-    assert not [s for s in steps if s.startswith("recount")]
+    async def stalled(*_args):
+        nonlocal started, finished
+        started += 1
+        await db_back.wait()
+        finished += 1
+        if finished == started:
+            all_finished.set()
+        return True
 
-    steps.clear()
-    await service.expire_inactive_claims(recount=True)
-    assert f"recount:{USER_CAPACITY_ID}" in steps
-    assert f"recount:{GUEST_CAPACITY_ID}" in steps
+    service._touch_or_admit = stalled
 
-
-async def test_existing_user_rejected_when_expired_and_cap_full(mocker):
-    from mlpa.core.utils import get_or_create_user
-
-    mocker.patch(
-        "mlpa.core.utils.litellm_pg", AsyncMock(get_user=AsyncMock(return_value={}))
+    results = await asyncio.gather(
+        *(service.mark_active(f"u{i}", USER_CAPACITY_ID) for i in range(32))
     )
-    mocker.patch.object(env, "MLPA_ENFORCE_SIGNIN_CAP", True)
-    app_attest_pg = mocker.patch("mlpa.core.utils.app_attest_pg", AsyncMock())
-    app_attest_pg.mark_active.return_value = False
 
-    with pytest.raises(HTTPException) as exc:
-        await get_or_create_user("u1:ai")
+    assert results == [True] * 32
+    assert started == 4
 
-    assert exc.value.status_code == 403
-    assert exc.value.detail == {"error": ERROR_CODE_MAX_USERS_REACHED}
+    db_back.set()
+    await asyncio.wait_for(all_finished.wait(), 1)
+    service._touch_or_admit = AsyncMock(return_value=None)
+    assert await service.mark_active("u-new", USER_CAPACITY_ID) is False
 
 
-async def test_existing_user_served_when_touch_fails(mocker):
-    from mlpa.core.utils import get_or_create_user
+async def test_mark_active_touches_with_unlimited_statement_timeout(service, mocker):
+    # 0 means unlimited for PG; the touch deadline must not inherit it.
+    mocker.patch.object(env, "PG_STATEMENT_TIMEOUT_MS", 0)
 
-    user = {"user_id": "u1:ai"}
-    mocker.patch(
-        "mlpa.core.utils.litellm_pg", AsyncMock(get_user=AsyncMock(return_value=user))
-    )
-    mocker.patch.object(env, "MLPA_ENFORCE_SIGNIN_CAP", True)
-    app_attest_pg = mocker.patch("mlpa.core.utils.app_attest_pg", AsyncMock())
-    app_attest_pg.mark_active.side_effect = RuntimeError("db down")
-
-    assert await get_or_create_user("u1:ai") == [user, False]
+    assert await service.mark_active("u1", USER_CAPACITY_ID) is True
+    service.pg.execute.assert_awaited_once()

@@ -18,6 +18,7 @@ from mlpa.core.config import (
     GUEST_CAPACITY_ID,
     LITELLM_MASTER_AUTH_HEADERS,
     capacity_id_for_service_type,
+    capacity_settings,
     env,
 )
 from mlpa.core.consts.country_codes import COUNTRY_CODES
@@ -233,12 +234,22 @@ async def get_or_create_user(user_id: str):
         if db_user is None:
             # Enforce user or guest capacity with DB-backed admission control.
             if capacity_id is not None:
-                (
-                    admitted,
-                    newly_claimed,
-                ) = await app_attest_pg.admit_managed_base_identity(
-                    base_identity=base_identity, capacity_id=capacity_id
-                )
+                try:
+                    (
+                        admitted,
+                        newly_claimed,
+                    ) = await app_attest_pg.admit_managed_base_identity(
+                        base_identity=base_identity, capacity_id=capacity_id
+                    )
+                except Exception as e:
+                    # Fail open while the cap is off: claims are only kept so
+                    # the count is right once it's on. The next request's
+                    # mark_active claims the slot.
+                    enforced, _max, _types = capacity_settings(capacity_id)
+                    if enforced:
+                        raise
+                    logger.warning(f"Capacity admit failed for {base_identity}: {e!r}")
+                    admitted, newly_claimed = True, False
                 if not admitted:
                     raise capacity_full(capacity_id)
                 if newly_claimed:
@@ -269,16 +280,10 @@ async def get_or_create_user(user_id: str):
                 metrics.users_created_total.labels(service_type=service_type).inc()
             return [created_user, True]
 
-        if capacity_id is not None:
-            try:
-                active = await app_attest_pg.mark_active(base_identity, capacity_id)
-            except Exception as e:
-                # Fail open: an app_attest DB hiccup shouldn't break users who
-                # already have a slot. The next request retries the touch.
-                logger.warning(f"Capacity touch failed for {base_identity}: {e!r}")
-                active = True
-            if not active:
-                raise capacity_full(capacity_id)
+        if capacity_id is not None and not await app_attest_pg.mark_active(
+            base_identity, capacity_id
+        ):
+            raise capacity_full(capacity_id)
         return [db_user, False]
     except HTTPException:
         raise
