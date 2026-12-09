@@ -867,6 +867,9 @@ class Env(BaseSettings):
     # PostgreSQL
     LITELLM_DB_NAME: str = "litellm"
     APP_ATTEST_DB_NAME: str = "app_attest"
+    # pgroll version schema (e.g. "public_e5b8f2c4a913") to pin the app_attest
+    # pool's search_path to. Unset = Postgres default (public).
+    APP_ATTEST_DB_SCHEMA: str | None = None
     DB_USERNAME: str = "litellm"
     DB_PASSWORD: str = "litellm"
     DB_HOST: str = "localhost"
