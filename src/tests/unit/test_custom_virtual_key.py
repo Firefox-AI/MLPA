@@ -6,6 +6,7 @@ rate-limit / model configuration instead of the shared MLPA_VIRTUAL_KEY.  The he
 only takes effect while env.ALLOW_CUSTOM_VIRTUAL_KEY is true
 """
 
+import json
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -408,3 +409,17 @@ def test_key_header_is_scrubbed_from_sentry_events():
     scrubbed = run_module.sentry_scrub_sensitive_fields(event, None)
     assert scrubbed["request"]["headers"]["Litellm-Virtual-Key"] == "[Filtered]"
     assert scrubbed["request"]["headers"]["Accept"] == "*/*"
+
+
+@pytest.mark.parametrize("encode_body", [False, True])
+def test_privacy_filter_items_are_scrubbed_from_sentry_events(encode_body):
+    body = {"items": ["private-request-canary"], "mask": True}
+    event = {
+        "request": {
+            "url": "https://mlpa.example.com/privacy-filter/",
+            "data": json.dumps(body) if encode_body else body,
+        },
+    }
+
+    scrubbed = run_module.sentry_scrub_sensitive_fields(event, None)
+    assert scrubbed["request"]["data"] == {"items": "[Filtered]", "mask": True}
