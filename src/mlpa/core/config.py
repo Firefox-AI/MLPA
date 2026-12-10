@@ -1447,6 +1447,6 @@ PLAY_VERIFY_RESPONSES: dict[int | str, dict[str, Any]] = {
     },
 }
 
-SENSITIVE_FIELDS_TO_SCRUB_FROM_SENTRY = ["messages"]
+SENSITIVE_FIELDS_TO_SCRUB_FROM_SENTRY = ["messages", "items"]
 
 SENSITIVE_HEADERS_TO_SCRUB_FROM_SENTRY = ["litellm-virtual-key"]

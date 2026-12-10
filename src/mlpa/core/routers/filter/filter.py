@@ -22,7 +22,6 @@ from mlpa.core.prometheus_metrics import AvailabilityReason
 from mlpa.core.request_preprocessing import TimingRoute
 from mlpa.core.request_timings import measure
 from mlpa.core.sanitization import sanitize_response_body
-from mlpa.core.utils import raise_and_log
 
 router = APIRouter(route_class=TimingRoute)
 
@@ -121,14 +120,20 @@ async def privacy_filter(
         availability_reason = _UPSTREAM_REJECTION_REASONS.get(
             e.response.status_code, AvailabilityReason.UPSTREAM_ERROR
         )
-        raise_and_log(e, False, e.response.status_code, "Error filtering data")
+        raise HTTPException(
+            status_code=e.response.status_code,
+            detail={"error": "Error filtering data"},
+        ) from None
     except (CancelledError, ClientDisconnect):
         availability_reason = AvailabilityReason.CLIENT_DISCONNECT
         raise
     except HTTPException:
         raise
-    except Exception as e:
-        raise_and_log(e, False, 502, "Failed to proxy request to Privacy Filter")
+    except Exception:
+        raise HTTPException(
+            status_code=502,
+            detail={"error": "Failed to proxy request to Privacy Filter"},
+        ) from None
     finally:
         record_privacy_filter_availability(request, availability_reason)
         await record_privacy_filter_usage(tokens, user_id)

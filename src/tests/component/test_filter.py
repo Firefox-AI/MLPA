@@ -13,6 +13,7 @@ from mlpa.core.config import (
     env,
 )
 from mlpa.core.consts import TrafficContractKeyType, TrafficContractMode
+from mlpa.core.logger import _enable_httpx_logging, logger
 from mlpa.core.prometheus_metrics import AvailabilityOutcome, AvailabilityReason
 from mlpa.core.services.services import redis_service
 from tests.consts import TEST_FXA_TOKEN, TEST_USER_ID
@@ -138,6 +139,74 @@ def test_filter_preserves_upstream_error_status(
         metrics_spy.value("privacy_filter_availability", outcome=outcome, reason=reason)
         == 1
     )
+
+
+@pytest.mark.parametrize(
+    ("upstream_status", "mask"),
+    [(200, True), (200, False), (400, True), (500, True), (None, True)],
+)
+def test_filter_logs_exclude_request_and_upstream_content(
+    mocked_client_integration, httpx_mock, monkeypatch, upstream_status, mask
+):
+    monkeypatch.setattr(env, "PRIVACY_FILTER_ENABLED", True)
+    monkeypatch.setattr(env, "MLPA_DEBUG", True)
+    monkeypatch.setattr(env, "HTTPX_LOGGING", True)
+
+    request_marker = "private-request-canary"
+    upstream_marker = "private-upstream-canary"
+    span_marker = "private-span-canary"
+    if upstream_status == 200:
+        result = {
+            "masked_text": upstream_marker if mask else None,
+            "spans": [{"text": span_marker}],
+            "tokens": 1,
+        }
+        httpx_mock.add_response(
+            url=PRIVACY_FILTER_URL, json={"results": [result], "num_items": 1}
+        )
+        expected_status = 200
+    elif upstream_status is None:
+        httpx_mock.add_exception(
+            httpx.ReadTimeout(upstream_marker), url=PRIVACY_FILTER_URL
+        )
+        expected_status = 502
+        expected_error = "Failed to proxy request to Privacy Filter"
+    else:
+        httpx_mock.add_response(
+            url=PRIVACY_FILTER_URL,
+            status_code=upstream_status,
+            json={"error": {"message": upstream_marker}},
+        )
+        expected_status = upstream_status
+        expected_error = "Error filtering data"
+
+    log_messages = []
+    sink = logger.add(log_messages.append, level="DEBUG", serialize=True, diagnose=True)
+    try:
+        # Save the methods before the logging wrapper patches them.
+        monkeypatch.setattr(httpx.AsyncClient, "get", httpx.AsyncClient.get)
+        monkeypatch.setattr(httpx.AsyncClient, "post", httpx.AsyncClient.post)
+        _enable_httpx_logging()
+        response = mocked_client_integration.post(
+            "/privacy-filter",
+            headers={"authorization": f"Bearer {TEST_FXA_TOKEN}"},
+            json={"items": [request_marker], "mask": mask},
+        )
+    finally:
+        logger.remove(sink)
+
+    assert response.status_code == expected_status
+    logs = "".join(log_messages)
+    if expected_status == 200:
+        assert response.json()["results"] == [result]
+    else:
+        assert response.json() == {"error": expected_error}
+        assert f"status={expected_status} detail=" in logs
+    assert "HTTPX POST request" in logs
+    assert "'items': '[...]'" in logs
+    assert request_marker not in logs
+    assert upstream_marker not in logs
+    assert span_marker not in logs
 
 
 @pytest.mark.parametrize("upstream_status", [200, 503])
