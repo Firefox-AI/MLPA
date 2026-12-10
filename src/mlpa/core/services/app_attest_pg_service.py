@@ -69,11 +69,11 @@ class AppAttestPGService(PGService):
         try:
             await self.pool.execute(
                 """
-                INSERT INTO public_keys (key_id_b64, public_key_pem, counter, updated_at)
+                INSERT INTO public_keys (key_id_b64, public_key_pem, sign_count, updated_at)
                 VALUES ($1, $2, $3, NOW())
                 ON CONFLICT (key_id_b64) DO UPDATE SET
                 public_key_pem = EXCLUDED.public_key_pem,
-                counter = EXCLUDED.counter,
+                sign_count = EXCLUDED.sign_count,
                 updated_at = NOW()
                 """,
                 key_id_b64,
@@ -86,7 +86,7 @@ class AppAttestPGService(PGService):
     async def get_key(self, key_id_b64: str) -> dict | None:
         try:
             return await self.pool.fetchrow(
-                "SELECT public_key_pem, counter FROM public_keys WHERE key_id_b64 = $1",
+                "SELECT public_key_pem, sign_count AS counter FROM public_keys WHERE key_id_b64 = $1",
                 key_id_b64,
             )
         except Exception as e:
@@ -98,9 +98,9 @@ class AppAttestPGService(PGService):
             await self.pool.fetchval(
                 """
                 UPDATE public_keys
-                SET counter = $2,
+                SET sign_count = $2,
                     updated_at = NOW()
-                WHERE key_id_b64 = $1 AND counter < $2
+                WHERE key_id_b64 = $1 AND sign_count < $2
                 RETURNING 1
                 """,
                 key_id_b64,
