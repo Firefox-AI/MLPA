@@ -1,0 +1,4 @@
+# Last Alembic revision applied before pgroll took over.
+# scripts/pgroll_generate_migrations.py skips it; every newer revision gets a
+# pgroll/<revision>.json.
+d7a3e91b5c20
