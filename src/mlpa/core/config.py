@@ -867,6 +867,11 @@ class Env(BaseSettings):
     # PostgreSQL
     LITELLM_DB_NAME: str = "litellm"
     APP_ATTEST_DB_NAME: str = "app_attest"
+    # pgroll version schema (e.g. "public_e5b8f2c4a913") to pin the app_attest
+    # pool's search_path to. Unset = derived from this build's Alembic head
+    # (see mlpa.core.app_attest_schema), or public if it has no pgroll migration.
+    APP_ATTEST_DB_SCHEMA: str | None = None
+
     DB_USERNAME: str = "litellm"
     DB_PASSWORD: str = "litellm"
     DB_HOST: str = "localhost"

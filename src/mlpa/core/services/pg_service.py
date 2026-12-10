@@ -13,8 +13,14 @@ from mlpa.core.services.metrics import PGMetrics
 class PGService:
     pg: asyncpg.Pool | None
 
-    def __init__(self, db_name: str, statement_timeout_ms: int | None = None):
+    def __init__(
+        self,
+        db_name: str,
+        statement_timeout_ms: int | None = None,
+        search_path: str | None = None,
+    ):
         self.db_name = db_name
+        self.search_path = search_path
         self.dependency = f"db_{db_name}"
         self.db_url = f"{cast(str, env.PG_DB_URL).rstrip('/')}/{db_name}"
         self.statement_timeout_ms = (
@@ -39,6 +45,8 @@ class PGService:
                 ),
                 "application_name": f"mlpa:{self.db_name}",
             }
+            if self.search_path:
+                server_settings["search_path"] = self.search_path
             self.pg = await asyncpg.create_pool(
                 self.db_url,
                 min_size=env.PG_POOL_MIN_SIZE,
