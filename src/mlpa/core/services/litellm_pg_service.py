@@ -181,29 +181,6 @@ class LiteLLMPGService(PGService):
                 detail={"error": "Error counting users by service type"},
             )
 
-    async def list_managed_base_identities(
-        self, managed_service_types: list[str]
-    ) -> list[str]:
-        """
-        Return distinct base identities for cap-managed service types.
-
-        The DISTINCT full-scan is startup reconciliation work, so it runs under
-        the maintenance budget.
-        """
-        async with self.statement_timeout(
-            env.PG_MAINTENANCE_STATEMENT_TIMEOUT_MS
-        ) as conn:
-            rows = await conn.fetch(
-                """
-                SELECT DISTINCT split_part(user_id, ':', 1) AS base_identity
-                FROM "LiteLLM_EndUserTable"
-                WHERE position(':' in user_id) > 0
-                  AND split_part(user_id, ':', 2) = ANY($1::text[])
-                """,
-                managed_service_types,
-            )
-        return [row["base_identity"] for row in rows if row.get("base_identity")]
-
     async def has_managed_user_rows(
         self, base_identity: str, managed_service_types: list[str]
     ) -> bool:

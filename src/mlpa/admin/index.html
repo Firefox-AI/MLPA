@@ -136,7 +136,7 @@
             <div id="capUtilBar" class="bar-fill bg-blue-500 h-2 rounded-full" style="width: 0%"></div>
           </div>
           <p id="capSlots" class="text-sm text-gray-700 mb-1"></p>
-          <p id="capReconciled" class="text-xs text-gray-400"></p>
+          <p id="capUpdated" class="text-xs text-gray-400"></p>
         </div>
         <div id="guestCapCard" class="hidden rounded-xl border border-gray-200 p-5">
           <div class="flex items-center justify-between mb-3">
@@ -339,8 +339,8 @@
       }
 
       if (capacity_updated_at) {
-        document.getElementById('capReconciled').textContent =
-          `Counter last reconciled: ${capacity_updated_at}`;
+        document.getElementById('capUpdated').textContent =
+          `Counter last updated: ${capacity_updated_at}`;
       }
 
       if (capacity_row_missing) {

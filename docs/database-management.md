@@ -30,8 +30,7 @@ Each DB gets its own asyncpg pool, wrapped in a `PGService`
   key (`has_managed_user_rows`).
 - MLPA uses: `user_id`, `budget_id` (which tier the user is on), `blocked`.
 - Touched by: `get_user`, `list_users`, `update_user_budget`, `block_user`,
-  `count_users_by_service_type`, `list_managed_base_identities`,
-  `has_managed_user_rows`.
+  `count_users_by_service_type`, `has_managed_user_rows`.
 
 **`LiteLLM_BudgetTable`** - the budget tiers (one per service type).
 
@@ -65,6 +64,8 @@ Each DB gets its own asyncpg pool, wrapped in a `PGService`
 | `id` | `SMALLINT` PK `CHECK (id = 1)` | singleton, always 1 |
 | `max_identities` | `BIGINT` | the cap (`MLPA_MAX_SIGNED_IN_USERS`) |
 | `current_identities` | `BIGINT` | how many distinct identities are claimed |
+| `last_swept_at` | `TIMESTAMPTZ` | last sweep, NULL = never swept |
+| `sweep_window_seconds` | `INTEGER` | sweep cutoff, seeded by MLPA on startup |
 | `updated_at` | `TIMESTAMPTZ` | |
 
 **`mlpa_user_capacity_identities`** - one row per claimed identity.
@@ -74,8 +75,13 @@ Each DB gets its own asyncpg pool, wrapped in a `PGService`
 | `base_identity` | `TEXT` PK | the `{base_identity}` part of `user_id` |
 | `created_at` | `TIMESTAMPTZ` | |
 
-The two capacity tables are reconciled from `LiteLLM_EndUserTable` on startup
-(`ensure_capacity_state()`), so they don't drift from the real user base.
+The caps count active identities (AIPLAT-1815). Each request for an existing
+user bumps the claim's `last_seen_at` (at most once a day per pod, `mark_active`).
+Claims are kept even when the cap is off, so the count is right once it's on.
+The sweep (`mlpa_expire_inactive_claims`) deletes claims with `COALESCE(last_seen_at, created_at)`
+older than `MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS` (30d) and takes them off
+`current_identities`, see [Capacity sweep](#capacity-sweep). An expired user
+who comes back takes a slot again, or gets 403 if the cap is full.
 
 ## Connection pool
 
@@ -105,7 +111,6 @@ only for the few queries that legitimately need longer.
 | `PG_STATEMENT_TIMEOUT_MS` | 3000 (3s) | pool default, every query unless raised |
 | `PG_IDLE_IN_TX_TIMEOUT_MS` | 10000 (10s) | reaps sessions left idle mid-transaction |
 | `PG_ADMIN_READ_TIMEOUT_MS` | 15000 (15s) | admin reads that full-scan the user table |
-| `PG_MAINTENANCE_STATEMENT_TIMEOUT_MS` | 30000 (30s) | startup reconciliation (bigger scans) |
 | `MLPA_ADMISSION_LOCK_TIMEOUT_MS` | 5000 (5s) | `lock_timeout` for the capacity row `FOR UPDATE` |
 | `PG_COMMAND_TIMEOUT_S` | None | optional asyncpg client-side backstop, off by default |
 
@@ -137,10 +142,9 @@ Two ways:
 |--------|---------|
 | default 3s | challenge + key CRUD, `get_user`, `update_user_budget`, `block_user`, `create_budget` upsert, `has_managed_user_rows` (PK lookup) |
 | admin-read 15s | `list_users` (COUNT(*) + deep OFFSET), `count_users_by_service_type` (GROUP BY `split_part`) |
-| maintenance 30s | `list_managed_base_identities` (DISTINCT scan), `_reconcile_capacity_claims` (bulk DELETE + INSERT) |
 | admission 8s | `admit_managed_base_identity`, `maybe_release_managed_base_identity_if_no_managed_users` |
 
-The admin-read and maintenance ones all hit the same problem: the `user_id` is
+The admin-read ones all hit the same problem: the `user_id` is
 `base:service_type`, so any filter or group on the service-type part uses
 `split_part`/`position`, which is unindexable. That means a full-table scan that
 grows with the user base and can blow past 3s. So they get a bigger budget
@@ -163,19 +167,19 @@ Two per-pod caches (`src/mlpa/core/ttl_cache.py`). Set a TTL to 0 to turn one of
 
 ### Cross-pool read ordering
 
-The capacity reconcile and release paths read from the litellm pool and then open
+The capacity release path reads from the litellm pool and then opens
 a transaction on the app_attest pool. That read always happens BEFORE the
 app_attest transaction opens. If you did it inside, the app_attest session would
 sit idle-in-transaction across the cross-pool `await`, and the idle-in-tx reaper
 could kill it (aborting the work and leaking a capacity claim). See
-`_reconcile_capacity_claims` and `maybe_release_managed_base_identity_if_no_managed_users`.
+`maybe_release_managed_base_identity_if_no_managed_users`.
 
 ### Client-side backstop
 
 `PG_COMMAND_TIMEOUT_S` is asyncpg's own client-side cancel and it's off by
 default. Careful: it is NOT relaxed by the per-transaction `SET LOCAL` budgets. If
-you turn it on, set it above `PG_MAINTENANCE_STATEMENT_TIMEOUT_MS` (30s) or it
-will cancel the maintenance/admin reads.
+you turn it on, set it above `PG_ADMIN_READ_TIMEOUT_MS` (15s) or it
+will cancel the admin reads.
 
 ### Where each timeout actually applies
 
@@ -209,6 +213,82 @@ Prisma-based jobs (LiteLLM's migrations) can't do that - Prisma has no
 `statement_timeout` connection param and doesn't honor `PGOPTIONS` - so they
 inherit the role default with no per-job override available.
 
+## Capacity sweep
+
+The sweep frees claims not seen within `MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS`
+(plus grace, see below) and keeps `current_identities` in step. It lives in
+the DB as `mlpa_expire_inactive_claims(capacity_id)` (migration
+`a7d4e2c91b38`), MLPA doesn't run it. Something outside MLPA calls it every
+10 min, once per pool (1 = user, 2 = guest).
+
+What one call does, in one transaction:
+
+1. `UPDATE mlpa_user_capacity SET last_swept_at = NOW()` for the pool. This
+   locks the capacity row before any claim row, the same order as admission,
+   so they can't deadlock.
+2. DELETE the expired claims and decrement `current_identities` by exactly
+   the rows deleted. A claim touched meanwhile no longer matches the DELETE,
+   and a claim released meanwhile isn't counted twice.
+3. Returns how many claims it freed. Raises if the row is missing or
+   `sweep_window_seconds` is NULL (MLPA never started), so the cron fails
+   loudly instead of doing nothing.
+
+The cutoff is `sweep_window_seconds`, which MLPA writes on startup:
+`MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS` plus one touch interval (24h, or half
+the window if shorter). `last_seen_at` is bumped at most once per touch
+interval per pod, so it can lag the last request by that much. Keeping it in
+the row means the cron doesn't need MLPA config.
+
+Two calls run back to back don't double count: the second waits for the row
+lock, then finds nothing to delete. So overlapping runs are safe.
+
+### Who calls it
+
+A k8s CronJob in `dataservices-infra`, every 10 min. The MLPA image already
+has `psql`, and the Job uses the same DB env vars as the migration Job. Each
+`-c` is its own transaction, so a guest sweep failure doesn't roll back the
+user one. With `ON_ERROR_STOP`, a user sweep failure skips the guest one:
+
+```bash
+PGOPTIONS="-c statement_timeout=30s" psql -v ON_ERROR_STOP=1 \
+  -c "SELECT mlpa_expire_inactive_claims(1)" \
+  -c "SELECT mlpa_expire_inactive_claims(2)"
+```
+
+CronJob settings: `schedule: "*/10 * * * *"`, `concurrencyPolicy: Forbid`,
+`activeDeadlineSeconds: 120`, `backoffLimit: 1`, `startingDeadlineSeconds`
+unset or >= 10 (the controller checks every 10s).
+
+k8s runs a CronJob "approximately once" per schedule, so a run can be skipped
+or doubled ([docs](https://kubernetes.io/docs/concepts/workloads/controllers/cron-jobs/#job-creation)).
+Both are fine here: a doubled run frees nothing the second time, and a skipped
+one only frees slots 10 min later on a 30d window.
+
+### Monitoring
+
+`mlpa_capacity_last_swept_timestamp_seconds{pool}` is read from
+`last_swept_at` on each `/metrics` scrape. Alert when it's older than 30 min,
+or missing (NULL `last_swept_at` = never swept, so the gauge isn't set):
+
+```promql
+time() - max by (pool) (mlpa_capacity_last_swept_timestamp_seconds) > 1800
+or absent(mlpa_capacity_last_swept_timestamp_seconds{pool="user"})
+or absent(mlpa_capacity_last_swept_timestamp_seconds{pool="guest"})
+```
+
+If the sweep stops, nothing breaks right away: admissions keep the stored
+count, and inactive users just don't free their slot until it runs again.
+
+### Fixing a drifted counter
+
+The decrement keeps the counter exact, so there's no recount on a schedule.
+If it ever drifts (e.g. a manual DELETE), recount by hand:
+
+```sql
+UPDATE mlpa_user_capacity c SET current_identities =
+  (SELECT COUNT(*) FROM mlpa_user_capacity_identities i WHERE i.capacity_id = c.id);
+```
+
 ## Migrations
 
 Alembic manages the `app_attest` DB only. LiteLLM manages its own schema.
@@ -219,8 +299,8 @@ uv run alembic downgrade -1      # roll back one
 uv run alembic revision -m "..." # new migration
 ```
 
-The `mlpa_user_capacity*` tables are created by migration, then reconciled on
-every startup via `ensure_capacity_state()`. Deploy runs
+The `mlpa_user_capacity*` tables are created by migration. `ensure_capacity_state()`
+seeds their rows on startup and a cron sweeps them, see [Capacity sweep](#capacity-sweep). Deploy runs
 `scripts/migrate-app-attest-database.sh` with `-x sqlalchemy.url=...`.
 
 ### Schema check on pod startup
@@ -288,6 +368,5 @@ The `lifespan` in `run.py` does two DB things on boot:
 
 1. `litellm_pg.create_budget()` - upsert all budget tiers from config.
 2. `app_attest_pg.ensure_capacity_state()` - seed the singleton capacity row
-   (fatal if it fails, without the row every admission 500s), then reconcile the
-   claim table (best-effort, if it fails the row keeps a stale count and
-   admissions still work).
+   (fatal if it fails, without the row every admission 500s), including
+   `sweep_window_seconds` for the sweep, see [Capacity sweep](#capacity-sweep).

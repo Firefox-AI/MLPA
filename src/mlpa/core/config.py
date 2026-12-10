@@ -42,13 +42,12 @@ class Env(BaseSettings):
     # Example: `ai` and `memories` are coupled; `s2s`/`s2s-android` can bypass.
     MLPA_CAPPED_SERVICE_TYPES: set[str] = {"ai", "memories", "convo-starters"}
     MLPA_ADMISSION_LOCK_TIMEOUT_MS: int = 5000
+    # Both caps count identities seen within this window. The sweep frees
+    # claims older than that.
+    MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS: int = 30 * 24 * 3600
 
     # Guest capacity gate (AIPLAT-1447): same admission as above, own counter
-    # (mlpa_user_capacity row 2). Infra deletes guest claims (capacity_id = 2)
-    # with COALESCE(last_seen_at, created_at) older than the token TTL, and must
-    # then set row 2's current_identities to the remaining COUNT(*), otherwise
-    # slots only free up on MLPA restart. Refresh bumps last_seen_at, or admits
-    # the guest again when its claim was already cleaned up.
+    # (mlpa_user_capacity row 2). Refresh also counts as activity.
     # Turn MLPA_ENFORCE_GUEST_CAP on only after every pod runs this image, and
     # off before rolling back: older images' reconcile deletes all claims,
     # guest ones included, and never recounts row 2.
@@ -881,13 +880,11 @@ class Env(BaseSettings):
     # Reaps sessions left idle mid-transaction (releasing their locks). Keep this
     # >= statement_timeout, since a transaction can legitimately span round-trips.
     PG_IDLE_IN_TX_TIMEOUT_MS: int = 10000
-    # Raised budget for heavy startup reconciliation, applied per-transaction via SET LOCAL.
-    PG_MAINTENANCE_STATEMENT_TIMEOUT_MS: int = 30000
     # Raised budget for admin reads that full-scan the user table (listing, counts).
     PG_ADMIN_READ_TIMEOUT_MS: int = 15000
     # Optional asyncpg client-side timeout (seconds, None = off). Unlike the SET
     # LOCAL budgets above, this one isn't relaxed by them, so keep it above
-    # PG_MAINTENANCE_STATEMENT_TIMEOUT_MS or it'll cancel those queries.
+    # PG_ADMIN_READ_TIMEOUT_MS or it'll cancel those queries.
     PG_COMMAND_TIMEOUT_S: float | None = None
     # Per-pod cache of existing LiteLLM end users read on every inference request
     # (0 = off). A block/unblock takes up to this long to reach other pods.
@@ -977,10 +974,10 @@ def capacity_settings(capacity_id: int) -> tuple[bool, int, set[str]]:
 
 
 def capacity_id_for_service_type(service_type: str) -> int | None:
-    """Capacity row a new user of this service type must be admitted to, if any."""
+    """Capacity row that counts users of this service type, if any."""
     for capacity_id in CAPACITY_SETTINGS:
-        enforced, _max, service_types = capacity_settings(capacity_id)
-        if enforced and service_type in service_types:
+        _enforced, _max, service_types = capacity_settings(capacity_id)
+        if service_type in service_types:
             return capacity_id
     return None
 

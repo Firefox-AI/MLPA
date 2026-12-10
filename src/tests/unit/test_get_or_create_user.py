@@ -5,6 +5,7 @@ from fastapi import HTTPException
 
 from mlpa.core.config import (
     ERROR_CODE_MAX_GUESTS_REACHED,
+    ERROR_CODE_MAX_USERS_REACHED,
     GUEST_CAPACITY_ID,
     USER_CAPACITY_ID,
     Env,
@@ -193,15 +194,50 @@ async def test_guest_cap_full_returns_guest_error_code(
     assert exc_info.value.detail == {"error": ERROR_CODE_MAX_GUESTS_REACHED}
 
 
-async def test_guest_cap_off_skips_admission(
+async def test_guest_cap_off_still_claims(
     mock_litellm_pg, mock_app_attest_pg, mock_http_client
 ):
+    # Claims are kept with the cap off, so the count is right once it's on.
     mock_litellm_pg.get_user.side_effect = [None, {"user_id": _GUEST_USER_ID}]
 
     with patch("mlpa.core.utils.env.MLPA_GUEST_SERVICE_TYPES", {"s2s"}):
         await get_or_create_user(_GUEST_USER_ID)
 
-    mock_app_attest_pg.admit_managed_base_identity.assert_not_called()
+    mock_app_attest_pg.admit_managed_base_identity.assert_awaited_once_with(
+        base_identity=_BASE_IDENTITY, capacity_id=GUEST_CAPACITY_ID
+    )
+
+
+@pytest.mark.parametrize("enforced", [True, False])
+async def test_new_user_admission_error_fails_open_only_with_cap_off(
+    mock_litellm_pg, mock_app_attest_pg, mock_http_client, mocker, enforced
+):
+    mocker.patch.object(env, "MLPA_ENFORCE_SIGNIN_CAP", enforced)
+    mock_litellm_pg.get_user.side_effect = [None, _DB_USER]
+    mock_app_attest_pg.admit_managed_base_identity.side_effect = RuntimeError(
+        "lock timeout"
+    )
+
+    if enforced:
+        with pytest.raises(HTTPException) as exc:
+            await get_or_create_user(_USER_ID)
+        assert exc.value.status_code == 500
+    else:
+        assert await get_or_create_user(_USER_ID) == [_DB_USER, True]
+    mock_app_attest_pg.maybe_release_managed_base_identity_if_no_managed_users.assert_not_awaited()
+
+
+async def test_existing_user_rejected_when_claim_expired_and_cap_full(
+    mock_litellm_pg, mock_app_attest_pg, mock_http_client
+):
+    mock_litellm_pg.get_user.return_value = _DB_USER
+    mock_app_attest_pg.mark_active.return_value = False
+
+    with pytest.raises(HTTPException) as exc:
+        await get_or_create_user(_USER_ID)
+
+    assert exc.value.status_code == 403
+    assert exc.value.detail == {"error": ERROR_CODE_MAX_USERS_REACHED}
 
 
 def test_overlapping_guest_and_user_service_types_rejected(monkeypatch):
