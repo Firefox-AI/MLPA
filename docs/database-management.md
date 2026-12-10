@@ -246,8 +246,8 @@ lock, then finds nothing to delete. So overlapping runs are safe.
 
 A k8s CronJob in `dataservices-infra`, every 10 min. The MLPA image already
 has `psql`, and the Job uses the same DB env vars as the migration Job. Each
-`-c` is its own transaction, so a user sweep failure doesn't roll back the
-guest one:
+`-c` is its own transaction, so a guest sweep failure doesn't roll back the
+user one. With `ON_ERROR_STOP`, a user sweep failure skips the guest one:
 
 ```bash
 PGOPTIONS="-c statement_timeout=30s" psql -v ON_ERROR_STOP=1 \
@@ -267,10 +267,13 @@ one only frees slots 10 min later on a 30d window.
 ### Monitoring
 
 `mlpa_capacity_last_swept_timestamp_seconds{pool}` is read from
-`last_swept_at` on each `/metrics` scrape. Alert when it's older than 30 min:
+`last_swept_at` on each `/metrics` scrape. Alert when it's older than 30 min,
+or missing (NULL `last_swept_at` = never swept, so the gauge isn't set):
 
 ```promql
 time() - max by (pool) (mlpa_capacity_last_swept_timestamp_seconds) > 1800
+or absent(mlpa_capacity_last_swept_timestamp_seconds{pool="user"})
+or absent(mlpa_capacity_last_swept_timestamp_seconds{pool="guest"})
 ```
 
 If the sweep stops, nothing breaks right away: admissions keep the stored
