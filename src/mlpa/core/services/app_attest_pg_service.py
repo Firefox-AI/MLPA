@@ -177,6 +177,9 @@ class AppAttestPGService(PGService):
 
         Returns:
           (admitted, newly_claimed)
+          admitted: False only when the cap is enforced and full.
+          newly_claimed: True when this call took a new slot, so the caller
+            must release it if creating the user fails.
         """
         enforced, _max, _types = capacity_settings(capacity_id)
 
