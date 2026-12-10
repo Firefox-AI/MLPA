@@ -203,7 +203,10 @@ async def authorize_chat_request(
 
         # Charset/length check runs before any auth, DB, or LiteLLM work below, so
         # fuzzed/scanner model values are rejected without that cost.
-        if not is_valid_model_name(chat_request.model):
+        public_models = env.MLPA_PUBLIC_CHAT_MODELS
+        if not is_valid_model_name(chat_request.model) or (
+            public_models is not None and chat_request.model not in public_models
+        ):
             record_chat_availability_for(
                 AvailabilityReason.INVALID_MODEL_NAME,
                 model=chat_request.model,

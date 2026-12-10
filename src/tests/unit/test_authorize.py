@@ -154,6 +154,7 @@ async def test_authorize_chat_request_rejects_answer_for_non_exa_model():
 
 
 async def test_authorize_chat_request_accepts_sw_answer_for_exa_model(mocker):
+    mocker.patch.object(env, "MLPA_PUBLIC_CHAT_MODELS", {"exa"})
     mocker.patch.object(
         authorize_module,
         "fxa_auth",
@@ -192,7 +193,18 @@ async def test_authorize_chat_request_rejects_sw_answer_for_non_exa_model():
     )
 
 
-async def test_authorize_chat_request_rejects_invalid_model_name(mocker):
+@pytest.mark.parametrize(
+    ("model", "public_models"),
+    [
+        ("' OR (SELECT pg_sleep(6)) IS NULL --", None),
+        ("internal/model", {"exa"}),
+        ("exa", set()),
+    ],
+)
+async def test_authorize_chat_request_rejects_invalid_model_name(
+    mocker, model, public_models
+):
+    mocker.patch.object(env, "MLPA_PUBLIC_CHAT_MODELS", public_models)
     valid_service_type_mock = mocker.patch.object(
         type(authorize_module.env), "valid_service_type_for_model"
     )
@@ -201,9 +213,7 @@ async def test_authorize_chat_request_rejects_invalid_model_name(mocker):
     with pytest.raises(HTTPException) as exc_info:
         await authorize_module.authorize_chat_request(
             request=_make_request("/v1/chat/completions"),
-            chat_request=ChatRequest(
-                model="' OR (SELECT pg_sleep(6)) IS NULL --", messages=[]
-            ),
+            chat_request=ChatRequest(model=model, messages=[]),
             authorization="Bearer token",
             service_type=authorize_module.ServiceType.ai,
             purpose="chat",

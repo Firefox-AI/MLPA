@@ -139,6 +139,7 @@ class Env(BaseSettings):
     # one Otari service key for every service type, users read and managed through
     # Otari's API rather than LiteLLM's tables.
     GATEWAY_BACKEND: Literal["litellm", "otari"] = "litellm"
+    MLPA_PUBLIC_CHAT_MODELS: set[str] | None = None
     OTARI_API_BASE: str = "http://localhost:8000"
     # MLPA's Otari service key: the secret Otari's config.yml declares for it
     # (MLPA_SERVICE_KEY in otari_config.yaml). It serves requests and manages
