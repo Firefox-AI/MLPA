@@ -3,7 +3,8 @@
 Renders the head revision's SQL (`alembic upgrade <parent>:<head>
 --sql`), drops the statements pgroll handles itself (BEGIN/COMMIT,
 alembic_version, comments) and converts it with `pgroll convert` into
-pgroll/<head>.json.
+pgroll/<head>.json. The revision in pgroll/BASELINE (the last one applied
+by Alembic before pgroll took over) is skipped.
 """
 
 import json
@@ -19,7 +20,19 @@ from alembic.script import ScriptDirectory
 ROOT = Path(__file__).resolve().parents[1]
 ALEMBIC_INI = ROOT / "alembic.ini"
 PGROLL_DIR = ROOT / "pgroll"
+BASELINE_FILE = PGROLL_DIR / "BASELINE"
 SKIP_LINE = re.compile(r"^(BEGIN|COMMIT);|alembic_version|^--")
+
+
+def read_baseline() -> str | None:
+    """Revision id from pgroll/BASELINE, ignoring blank and # comment lines."""
+    if not BASELINE_FILE.exists():
+        return None
+    for line in BASELINE_FILE.read_text().splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            return line
+    return None
 
 
 def render_sql(parent: str, head: str) -> str:
@@ -64,7 +77,7 @@ def main() -> int:
 
     head = script.get_revision(heads[0])
     out = PGROLL_DIR / f"{head.revision}.json"
-    if out.exists():
+    if out.exists() or head.revision == read_baseline():
         return 0
     if not isinstance(head.down_revision, str):
         print(f"{head.revision} is a root or merge revision; write {out.name} by hand.")

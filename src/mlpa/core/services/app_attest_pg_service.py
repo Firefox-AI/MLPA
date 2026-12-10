@@ -2,6 +2,7 @@ import asyncio
 
 from fastapi import HTTPException
 
+from mlpa.core.app_attest_schema import app_attest_schema
 from mlpa.core.config import (
     GUEST_CAPACITY_ID,
     USER_CAPACITY_ID,
@@ -21,7 +22,9 @@ CAPACITY_GAUGE_REFRESH_TIMEOUT_S = 1.0
 
 class AppAttestPGService(PGService):
     def __init__(self, litellm_pg: LiteLLMPGService):
-        super().__init__(env.APP_ATTEST_DB_NAME, search_path=env.APP_ATTEST_DB_SCHEMA)
+        schema = app_attest_schema()
+        logger.info(f"app_attest search_path: {schema or 'default (public)'}")
+        super().__init__(env.APP_ATTEST_DB_NAME, search_path=schema)
         self.litellm_pg = litellm_pg
         self._capacity_refresh: asyncio.Task | None = None
 
