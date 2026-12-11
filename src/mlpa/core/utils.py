@@ -365,18 +365,20 @@ def is_context_window_error(error_text: str) -> bool:
 
 _INVALID_ARGUMENT_STATUS_RE = re.compile(r'"status"\s*:\s*"invalid_argument"')
 
+_INVALID_MODEL_NAME_INDICATORS = (
+    # LiteLLM "Invalid model name passed in model=..." and
+    # litellm-gateway "Invalid model name: <model>"
+    "invalid model name",
+    # LiteLLM router, model not in its list
+    "there are no healthy deployments for this model",
+)
+
 
 def is_invalid_model_name_error(error_text: str) -> bool:
     if not error_text:
         return False
     text = error_text.lower()
-    # "invalid model name" covers LiteLLM's "... passed in" and litellm-gateway's
-    # "Invalid model name: <model>". The second is LiteLLM's router message for a
-    # model not in its list.
-    return (
-        "invalid model name" in text
-        or "there are no healthy deployments for this model" in text
-    )
+    return any(ind in text for ind in _INVALID_MODEL_NAME_INDICATORS)
 
 
 def is_invalid_request_error(error_text: str) -> bool:
