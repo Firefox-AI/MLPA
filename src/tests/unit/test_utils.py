@@ -220,6 +220,12 @@ def test_is_invalid_model_name_error_router_unknown_model():
     assert is_invalid_model_name_error(text) is True
 
 
+def test_is_invalid_model_name_error_gateway_hook():
+    assert is_invalid_model_name_error(
+        "Invalid model name: vertex_ai/mistral-small-2503"
+    )
+
+
 def test_is_invalid_model_name_error_no_match():
     assert is_invalid_model_name_error("rate limit exceeded") is False
     assert is_invalid_model_name_error("") is False
