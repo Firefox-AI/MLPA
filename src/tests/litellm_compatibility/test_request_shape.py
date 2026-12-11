@@ -7,7 +7,12 @@ on any of the other fields MLPA forwards (tools, response_format, seed,
 logit_bias, ...) would only show up here, as a 422/400.
 """
 
-from tests.helpers import CHAT_COMPLETIONS_PATH, mlpa_headers
+from tests.helpers import (
+    CHAT_COMPLETIONS_PATH,
+    MOCK_RESPONSE_TEXT,
+    mlpa_headers,
+    sse_content,
+)
 
 FULL_FIELD_BODY = {
     "model": "mock",
@@ -55,12 +60,14 @@ class TestChatCompletionRequestShape:
 
     def test_full_field_chat_body_accepted_streaming(self, real_backend_client):
         """stream=True to also cover the stream_options field
-        _build_litellm_body only adds in the streaming path."""
+        _build_litellm_body only adds in the streaming path. MLPA always
+        answers a stream with 200 and turns an upstream 400/422 into an SSE
+        error frame, so assert on the payload."""
         client, token, _ = real_backend_client
-        with client.stream(
-            "POST",
+        response = client.post(
             CHAT_COMPLETIONS_PATH,
             headers=mlpa_headers(token),
             json={**FULL_FIELD_BODY, "stream": True},
-        ) as response:
-            assert response.status_code == 200, response.read()
+        )
+        assert response.status_code == 200, response.text
+        assert sse_content(response.text) == MOCK_RESPONSE_TEXT, response.text[:500]

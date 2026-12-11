@@ -56,39 +56,13 @@ class TestBudgetProvisioningInPostgres:
         assert row["tpm_limit"] == expected["tpm_limit"]
         assert row["budget_duration"] == expected["budget_duration"]
 
-    async def test_completion_links_the_end_user_to_its_budget(
-        self, real_backend_client, litellm_db
-    ):
-        """update_user_budget writes budget_id onto the end-user row with
-        its own raw UPDATE, against a different table -- so it can break
-        independently of budget creation."""
-        client, token, base_identity = real_backend_client
-        user_id = f"{base_identity}:{SERVICE_TYPE}"
-
-        response = client.post(
-            CHAT_COMPLETIONS_PATH,
-            headers=mlpa_headers(token),
-            json=chat_request(),
-        )
-        assert response.status_code == 200, response.text
-
-        budget_id = await litellm_db.fetchval(
-            f'SELECT budget_id FROM "{END_USER_TABLE}" WHERE user_id = $1',
-            user_id,
-        )
-
-        assert budget_id == env.service_type_config[SERVICE_TYPE]["budget_id"], (
-            f"End user {user_id!r} is not linked to its budget -- MLPA's "
-            f"UPDATE against {END_USER_TABLE} did not take effect."
-        )
-
 
 class TestUserManagementAdminEndpoints:
     """litellm_pg_service.py's block_user/update_user_budget are also
     reachable through MLPA's own /user/{id}/block and /user/{id}/budget
     admin endpoints (master_key auth), separate from the
-    get_or_create_user path test_completion_links_the_end_user_to_its_
-    budget covers above."""
+    get_or_create_user path (/customer/new with budget_id) that
+    test_budget_enforcement.py covers."""
 
     async def test_block_and_budget_update_persist_to_real_table(
         self, real_backend_client, litellm_db

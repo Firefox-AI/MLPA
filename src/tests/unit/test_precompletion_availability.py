@@ -87,23 +87,6 @@ def _rejection_total(spy) -> float:
     )
 
 
-def _rejection(
-    spy,
-    reason: PrometheusRejectionReason,
-    *,
-    model: str,
-    service_type: str,
-    purpose: str = "",
-) -> float:
-    return spy.value(
-        "chat_request_rejections",
-        reason=reason,
-        model=clamp_model(model),
-        service_type=clamp_service_type(service_type),
-        purpose=clamp_purpose(purpose),
-    )
-
-
 # --- auth dependency (authorize_chat_request) ---------------------------------
 
 

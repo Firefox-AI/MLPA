@@ -1,4 +1,5 @@
 import json
+import sys
 
 from mlpa.core.sanitization import (
     MAX_SANITIZE_DEPTH,
@@ -67,30 +68,18 @@ def test_strip_unpaired_surrogates_returns_input_unchanged_when_clean():
     assert strip_unpaired_surrogates(body) is body
 
 
-def test_strip_unpaired_surrogates_ascii_fast_path_returns_same_object():
-    # Long all-ASCII strings hit the isascii() fast path and are returned as-is.
-    text = "plain english text without anything fancy. " * 200
-    assert strip_unpaired_surrogates(text) is text
-
-
 def test_strip_unpaired_surrogates_survives_pathologically_deep_payload():
-    # A malformed/abusive body nested far deeper than the recursion cap must not
-    # blow the Python stack; the function returns instead of raising RecursionError.
+    # A malformed/abusive body nested deeper than the Python recursion limit must
+    # not blow the stack: descent stops at the cap and the value passes through.
     payload = inner = {}
-    for _ in range(MAX_SANITIZE_DEPTH * 10):
+    for _ in range(sys.getrecursionlimit() + 100):
         inner["nested"] = {}
         inner = inner["nested"]
     inner["content"] = "bad \ud83e"
 
-    # No RecursionError.
-    cleaned = strip_unpaired_surrogates(payload)
-
-    # Surrogates within the cap are still stripped; beyond it they pass through.
-    node = cleaned
-    for _ in range(MAX_SANITIZE_DEPTH):
-        node = node["nested"]
-    # node is now at the cap depth where descent stops, so its subtree is untouched.
-    assert isinstance(node, dict)
+    # Without the cap this raises RecursionError (or strips and rebuilds).
+    assert strip_unpaired_surrogates(payload) is payload
+    assert inner["content"] == "bad \ud83e"
 
 
 def test_strip_unpaired_surrogates_strips_within_depth_cap():

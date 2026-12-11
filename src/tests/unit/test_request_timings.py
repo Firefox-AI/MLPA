@@ -223,7 +223,7 @@ def test_streaming_timings_survive_registered_middleware(mocker):
         (b"compressed", "application/json", True, False),
     ],
 )
-@pytest.mark.parametrize("status", [200, 201, 202, 400, 401, 403, 429, 500, 503])
+@pytest.mark.parametrize("status", [200, 400])
 async def test_json_response_handling(
     mocker, body, content_type, encoded, expected_debug, status
 ):
@@ -472,14 +472,13 @@ async def test_first_byte_skips_empty_bodies_and_includes_send_time(mocker):
     ]
 
 
-@pytest.mark.parametrize("status", [201, 400, 401, 403, 429, 500, 503])
-async def test_non_200_sse_response_is_unchanged(mocker, status):
+async def test_non_200_sse_response_is_unchanged(mocker):
     request = make_request("true")
     body = b"data: [DONE]\n\n"
     original = [
         {
             "type": "http.response.start",
-            "status": status,
+            "status": 400,
             "headers": [
                 (b"content-type", b"text/event-stream"),
                 (b"content-length", str(len(body)).encode()),

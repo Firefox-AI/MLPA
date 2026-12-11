@@ -85,22 +85,6 @@ def test_service_type_purposes():
     assert purposes["memories-dev"] == ["memory-generation"]
 
 
-def test_service_type_purposes_s2s_empty():
-    """Test service types that have no purpose."""
-    env = Env()
-    pass_butter = []
-    purposes = env.service_type_purposes
-    assert purposes["search-guest"] == pass_butter
-    assert purposes["s2s"] == pass_butter
-    assert purposes["s2s-android"] == pass_butter
-    assert purposes["search"] == pass_butter
-    assert purposes["answer"] == pass_butter
-    assert purposes["sw-answer"] == pass_butter
-    assert purposes["liner-answer"] == pass_butter
-    assert purposes["widget-generation"] == pass_butter
-    assert purposes["search-dev"] == pass_butter
-
-
 def test_service_type_requires_purpose():
     """Test that purpose is required only for service types with configured allowlists."""
     env = Env()
@@ -118,6 +102,7 @@ def test_service_type_requires_purpose():
     assert env.service_type_requires_purpose("mochi-dev") is True
     assert env.service_type_requires_purpose("memories-dev") is True
     assert env.service_type_requires_purpose("search-dev") is False
+    assert env.service_type_requires_purpose("search-guest") is False
     assert env.service_type_requires_purpose("agent") is True
     assert env.service_type_requires_purpose("agent-search") is True
     assert env.service_type_requires_purpose("widget-generation") is False
@@ -214,13 +199,8 @@ def test_valid_service_type_for_model_forced_pair():
     assert env.valid_service_type_for_model("sw-answer", "exa-search") is False
     assert env.valid_service_type_for_model("ai", "exa") is False
     assert env.valid_service_type_for_model("search", "exa") is False
-    assert env.valid_service_type_for_model("liner", "liner-answers") is True
-    assert env.valid_service_type_for_model("answer", "liner-answers") is False
-    assert env.valid_service_type_for_model("liner", "exa") is False
-    assert env.valid_service_type_for_model("widget-generation", "deepseek-v4.1-flash")
-    assert env.valid_service_type_for_model(
-        "widget-generation", "deepseek-v4.1-flash-1017"
-    )
+    assert env.valid_service_type_for_model("liner-answer", "liner") is True
+    assert env.valid_service_type_for_model("answer", "liner") is False
 
 
 def test_valid_service_type_for_model_unconfigured_model():

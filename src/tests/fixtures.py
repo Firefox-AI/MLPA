@@ -14,7 +14,6 @@ from tests.mocks import (
     MockFxAClientForMockRouter,
     MockFxAService,
     MockLiteLLMPGService,
-    mock_app_attest_auth,
     mock_get_completion,
     mock_get_or_create_user,
     mock_verify_assert,
@@ -86,10 +85,6 @@ def mocked_client_integration(mocker, use_real_get_or_create_user):
     mocker.patch(
         "mlpa.core.routers.appattest.middleware.verify_assert",
         side_effect=mock_verify_assert,
-    )
-    mocker.patch(
-        "mlpa.core.routers.appattest.middleware.app_attest_auth",
-        side_effect=mock_app_attest_auth,
     )
 
     mocker.patch(

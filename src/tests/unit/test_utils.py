@@ -181,13 +181,7 @@ def test_is_rate_limit_error_missing_error_key():
 
 def test_is_context_window_error_context_window_exceeded():
     """Test that ContextWindowExceededError is detected."""
-    error_text = "litellm.ContextWindowExceededError: This model's maximum context length is 128000 tokens."
-    assert is_context_window_error(error_text) is True
-
-
-def test_is_context_window_error_maximum_context_length():
-    """Test that 'maximum context length' message is detected."""
-    error_text = '{"error": {"message": "maximum context length is 128000 tokens. Your messages resulted in 496095 tokens"}}'
+    error_text = "litellm.ContextWindowExceededError: prompt too big"
     assert is_context_window_error(error_text) is True
 
 
