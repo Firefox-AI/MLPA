@@ -40,6 +40,12 @@ Each DB gets its own asyncpg pool, wrapped in a `PGService`
 
 ### app_attest DB (MLPA owns the schema, managed by Alembic)
 
+The [migration job](../scripts/migrate-app-attest-database.sh) runs Alembic as
+`DB_USERNAME`. When `MLPA_RUNTIME_ROLE` is set, the job sets default privileges
+before Alembic runs so that role can read and write future tables and use future
+sequences created by the migration login in `app_attest.public`. Create the
+runtime role and grant it access to existing objects before enabling this option.
+
 **`challenges`** - App Attest challenge nonce.
 
 | Column | Type | Notes |
@@ -194,18 +200,17 @@ with both listed - per [PgBouncer's own config docs](https://www.pgbouncer.org/c
 it only tracks parameters Postgres reports back to the client, and these two
 aren't in that set ([AIPLAT-1026](https://mozilla-hub.atlassian.net/browse/AIPLAT-1026)).
 
-`scripts/migrate-app-attest-database.sh` now also sets both values at the role
-level (`ALTER ROLE ... SET ...`), at the end of the migration job, whenever
-`PG_STATEMENT_TIMEOUT_MS` is non-zero for that environment. This is a
-Postgres-side default, so it applies whether the connection is direct or
-pooled, and whether PgBouncer is deployed at all. It covers every session on
-that role - including LiteLLM's own connections and any cron job that doesn't
-override it.
+`scripts/migrate-app-attest-database.sh` sets both timeout defaults on the
+migration login at the end of the job when `PG_STATEMENT_TIMEOUT_MS` is
+nonzero. It resets both role settings when the value is unset or zero. With
+separate roles, set the runtime defaults during role provisioning, or enable
+`MLPA_MANAGE_RUNTIME_TIMEOUTS=true` alongside `MLPA_RUNTIME_ROLE` to have the
+job apply the same settings to the runtime role. This option requires the
+migration login to have permission to alter the runtime role.
 
-Both settings are live wherever `PG_STATEMENT_TIMEOUT_MS != 0`. On a direct
-connection the session-level one already wins, so the role default just sits
-there unused. Through PgBouncer, the session-level one silently does nothing
-and the role default is what's actually protecting you.
+PostgreSQL applies role defaults to new sessions for that role, including
+PgBouncer's backend connections. Direct sessions can override the defaults
+with session settings.
 
 Most llm-proxy jobs on the shared role already set their own
 `PGOPTIONS -c statement_timeout=...`, which wins over the role default.
