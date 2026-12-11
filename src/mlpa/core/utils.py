@@ -370,9 +370,11 @@ def is_invalid_model_name_error(error_text: str) -> bool:
     if not error_text:
         return False
     text = error_text.lower()
-    # The second one is LiteLLM's router message for a model not in its list.
+    # "invalid model name" covers LiteLLM's "... passed in" and litellm-gateway's
+    # "Invalid model name: <model>". The second is LiteLLM's router message for a
+    # model not in its list.
     return (
-        "invalid model name passed in" in text
+        "invalid model name" in text
         or "there are no healthy deployments for this model" in text
     )
 
