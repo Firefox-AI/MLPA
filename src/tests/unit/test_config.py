@@ -57,12 +57,13 @@ def test_valid_service_types_all_service_types():
     assert "memories-dev" in service_types
     assert "mochi-dev" in service_types
     assert "search-dev" in service_types
+    assert "agent-dev" in service_types
     assert "ai-guest" in service_types
     assert "memories-guest" in service_types
     assert "search-guest" in service_types
     assert "agent-guest" in service_types
     assert "agent-search-guest" in service_types
-    assert len(service_types) == 24
+    assert len(service_types) == 25
 
 
 def test_service_type_purposes():
@@ -83,6 +84,7 @@ def test_service_type_purposes():
     assert purposes["ai-dev"] == ai_purposes
     assert purposes["mochi-dev"] == ai_purposes
     assert purposes["memories-dev"] == ["memory-generation"]
+    assert purposes["agent-dev"] == purposes["agent"] == ["monitor", "research"]
 
 
 def test_service_type_requires_purpose():
