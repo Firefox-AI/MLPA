@@ -322,6 +322,12 @@ class Env(BaseSettings):
     USER_FEATURE_BUDGET_SEARCH_DEV_RPM_LIMIT: int = 200
     USER_FEATURE_BUDGET_SEARCH_DEV_TPM_LIMIT: int = 10000
 
+    USER_FEATURE_BUDGET_AGENT_DEV_BUDGET_ID: str = "end-user-budget-agent-dev"
+    USER_FEATURE_BUDGET_AGENT_DEV_BUDGET_DURATION: str = "1d"
+    USER_FEATURE_BUDGET_AGENT_DEV_MAX_BUDGET: float = 1.0
+    USER_FEATURE_BUDGET_AGENT_DEV_RPM_LIMIT: int = 200
+    USER_FEATURE_BUDGET_AGENT_DEV_TPM_LIMIT: int = 10000
+
     # Feature Traffic Contracts
     ENABLE_TRAFFIC_CONTRACT_ENFORCEMENT: bool = False
     TRAFFIC_CONTRACT_REDIS_KEY_PREFIX: str = "mlpa:traffic_contract"
@@ -579,6 +585,15 @@ class Env(BaseSettings):
                 "rpm_limit": self.USER_FEATURE_BUDGET_SEARCH_DEV_RPM_LIMIT,
                 "tpm_limit": self.USER_FEATURE_BUDGET_SEARCH_DEV_TPM_LIMIT,
             },
+            "agent-dev": {
+                "feature": self.FEATURE_SMART_WINDOW,
+                "auth_types": [AuthType.FXA],
+                "budget_id": self.USER_FEATURE_BUDGET_AGENT_DEV_BUDGET_ID,
+                "budget_duration": self.USER_FEATURE_BUDGET_AGENT_DEV_BUDGET_DURATION,
+                "max_budget": self.USER_FEATURE_BUDGET_AGENT_DEV_MAX_BUDGET,
+                "rpm_limit": self.USER_FEATURE_BUDGET_AGENT_DEV_RPM_LIMIT,
+                "tpm_limit": self.USER_FEATURE_BUDGET_AGENT_DEV_TPM_LIMIT,
+            },
         }
 
     @cached_property
@@ -649,6 +664,7 @@ class Env(BaseSettings):
             "agent-search-guest": self.MLPA_GUEST_VIRTUAL_KEY,
             "mochi-dev": self.MLPA_VIRTUAL_KEY,
             "search-dev": self.MLPA_VIRTUAL_KEY,
+            "agent-dev": self.MLPA_VIRTUAL_KEY,
         }
 
     @cached_property
@@ -688,6 +704,7 @@ class Env(BaseSettings):
         ]
         memories_purposes = ["memory-generation"]
         convo_starters_purposes = ["convo-starters-sidebar"]
+        agent_purposes = ["monitor", "research"]
         pass_butter = []
         return {
             "ai": ai_purposes,
@@ -710,9 +727,10 @@ class Env(BaseSettings):
             "widget-generation": pass_butter,
             "search-dev": pass_butter,
             "telemetry": ["chat"],
-            "agent": ["monitor", "research"],
+            "agent": agent_purposes,
+            "agent-dev": agent_purposes,
             "agent-search": ["research"],
-            "agent-guest": ["monitor", "research"],
+            "agent-guest": agent_purposes,
             "agent-search-guest": ["research"],
         }
 
