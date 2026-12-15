@@ -330,8 +330,8 @@ Authorize first using App Attest, Play Integrity, FxA, or dev tier.
 
 - **Authorization** (required): Bearer token — FxA OAuth token, Play Integrity MLPA token, App Attest JWT, or guest token (see the Guest section).
 - **service-type** (required): One of the keys in env.user_feature_budget — used for tracking and budget.
-- **purpose** (required for ai/ai-dev/mochi-dev/memories/memories-dev): One of `chat`, `title-generation`, `convo-starters-sidebar` for AI; `memory-generation` for memories; omit for s2s.
-- **x-dev-authorization** (required for ai-dev/memories-dev/mochi-dev): Experimentation token; also requires FxA in Authorization. Dev service types return 401 without it.
+- **purpose** (required for ai/ai-dev/mochi-dev/memories/memories-dev/agent-dev): One of `chat`, `title-generation`, `convo-starters-sidebar` for AI; `memory-generation` for memories; omit for s2s. For `agent-dev`, use `monitor` or `research`.
+- **x-dev-authorization** (required for ai-dev/memories-dev/mochi-dev/agent-dev): Experimentation token; also requires FxA in Authorization. Dev service types return 401 without it.
 - **use-app-attest**: Set to `true` for iOS App Attest.
 - **use-play-integrity**: Set to `true` for Android Play Integrity.
 """
@@ -437,7 +437,7 @@ def customize_openapi(app: FastAPI, tags_metadata: list[dict]) -> None:
                 else []
             )
             param_descriptions = {
-                "service-type": "Service type for tracking and budget. Use ai-dev, memories-dev, or mochi-dev for experiments (higher limits).",
+                "service-type": "Service type for tracking and budget. Use ai-dev, memories-dev, mochi-dev, or agent-dev for experiments (higher limits).",
                 "purpose": (
                     "Purpose for Prometheus and product tracking. "
                     + (
@@ -446,9 +446,10 @@ def customize_openapi(app: FastAPI, tags_metadata: list[dict]) -> None:
                         else "Optional (validated if provided). "
                     )
                     + "AI: chat, title-generation, convo-starters-sidebar. "
+                    + "Agent-dev: monitor or research. "
                     + "Memories: memory-generation. Omit or leave empty for s2s, s2s-android."
                 ),
-                "x-dev-authorization": "Required for ai-dev/memories-dev/mochi-dev. Experimentation token; also requires Authorization (FxA). Without it, dev service types return 401.",
+                "x-dev-authorization": "Required for ai-dev/memories-dev/mochi-dev/agent-dev. Experimentation token; also requires Authorization (FxA). Without it, dev service types return 401.",
                 "authorization": "Bearer token: FxA OAuth, Play Integrity MLPA token, or App Attest JWT.",
                 "use-app-attest": "Optional. Set to true for iOS App Attest; Authorization must contain AssertionAuth JWT.",
                 "use-qa-certificates": "Optional. For App Attest QA/sandbox testing.",

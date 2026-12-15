@@ -3,6 +3,7 @@ from fastapi import HTTPException, Request
 from pydantic import ValidationError
 
 from mlpa.core.auth import authorize as authorize_module
+from mlpa.core.auth import dev_auth
 from mlpa.core.classes import (
     AuthorizedChatRequest,
     AuthorizedFilterRequest,
@@ -15,6 +16,7 @@ from mlpa.core.config import (
     ERROR_CODE_GUEST_DISABLED,
     ERROR_CODE_WRONG_SERVICE_TYPE_FOR_AUTH,
     env,
+    resolve_litellm_virtual_auth_headers,
 )
 
 
@@ -52,6 +54,41 @@ async def test_authorize_chat_request_returns_authorized_chat_request(mocker):
     assert result.purpose == "chat"
     assert result.messages == [{"role": "user", "content": "hello"}]
     assert result.client_country == ""
+
+
+@pytest.mark.parametrize("experiment_token", [None, "invalid", "experiment-token"])
+async def test_authorize_agent_dev_requires_experiment_token_and_fxa(
+    mocker, experiment_token
+):
+    mocker.patch.object(
+        env, "MLPA_EXPERIMENTATION_AUTHORIZATION_TOKEN", "experiment-token"
+    )
+    fxa_auth = mocker.patch.object(
+        dev_auth, "fxa_auth", return_value={"user": "user-123"}
+    )
+    request = authorize_module.authorize_chat_request(
+        request=_make_request("/v1/chat/completions"),
+        chat_request=ChatRequest(model="mistral-small-2603", messages=[]),
+        authorization="Bearer token",
+        service_type=authorize_module.ServiceType("agent-dev"),
+        purpose="research",
+        x_dev_authorization=experiment_token,
+    )
+
+    if experiment_token != "experiment-token":
+        with pytest.raises(HTTPException) as exc_info:
+            await request
+        assert exc_info.value.status_code == 401
+        fxa_auth.assert_not_awaited()
+    else:
+        result = await request
+        fxa_auth.assert_awaited_once_with("Bearer token")
+        assert result.user == "user-123:agent-dev"
+        assert result.purpose == "research"
+        headers = resolve_litellm_virtual_auth_headers(
+            result.service_type, result.litellm_virtual_key
+        )
+        assert headers["Authorization"] == f"Bearer {env.MLPA_VIRTUAL_KEY}"
 
 
 @pytest.mark.parametrize(
