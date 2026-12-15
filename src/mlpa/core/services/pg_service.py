@@ -36,6 +36,16 @@ class PGService:
     def pool(self) -> asyncpg.Pool:
         return cast(asyncpg.Pool, self.pg)
 
+    def _set_search_path_sql(self) -> str:
+        quoted = '"' + cast(str, self.search_path).replace('"', '""') + '"'
+        return f"SET search_path TO {quoted};"
+
+    async def _init_connection(self, conn: asyncpg.Connection) -> None:
+        await conn.execute(self._set_search_path_sql())
+
+    async def _reset_connection(self, conn: asyncpg.Connection) -> None:
+        await conn.execute(f"{conn.get_reset_query()}\n{self._set_search_path_sql()}")
+
     async def connect(self):
         try:
             server_settings = {
@@ -45,8 +55,11 @@ class PGService:
                 ),
                 "application_name": f"mlpa:{self.db_name}",
             }
-            if self.search_path:
-                server_settings["search_path"] = self.search_path
+            session_hooks = (
+                {"init": self._init_connection, "reset": self._reset_connection}
+                if self.search_path
+                else {}
+            )
             self.pg = await asyncpg.create_pool(
                 self.db_url,
                 min_size=env.PG_POOL_MIN_SIZE,
@@ -55,6 +68,7 @@ class PGService:
                 server_settings=server_settings,
                 command_timeout=env.PG_COMMAND_TIMEOUT_S,
                 connect=self.metrics.connect,
+                **session_hooks,
             )
             self.connected = True
             self.metrics.record_pool_start()

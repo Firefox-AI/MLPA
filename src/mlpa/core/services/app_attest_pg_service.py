@@ -22,8 +22,8 @@ CAPACITY_GAUGE_REFRESH_TIMEOUT_S = 1.0
 
 class AppAttestPGService(PGService):
     def __init__(self, litellm_pg: LiteLLMPGService):
-        schema = app_attest_schema()
-        logger.info(f"app_attest search_path: {schema or 'default (public)'}")
+        schema = app_attest_schema() or "public"
+        logger.info(f"app_attest search_path: {schema}")
         super().__init__(env.APP_ATTEST_DB_NAME, search_path=schema)
         self.litellm_pg = litellm_pg
         self._capacity_refresh: asyncio.Task | None = None
@@ -69,11 +69,11 @@ class AppAttestPGService(PGService):
         try:
             await self.pool.execute(
                 """
-                INSERT INTO public_keys (key_id_b64, public_key_pem, assert_counter, updated_at)
+                INSERT INTO public_keys (key_id_b64, public_key_pem, key_counter, updated_at)
                 VALUES ($1, $2, $3, NOW())
                 ON CONFLICT (key_id_b64) DO UPDATE SET
                 public_key_pem = EXCLUDED.public_key_pem,
-                assert_counter = EXCLUDED.assert_counter,
+                key_counter = EXCLUDED.key_counter,
                 updated_at = NOW()
                 """,
                 key_id_b64,
@@ -86,7 +86,7 @@ class AppAttestPGService(PGService):
     async def get_key(self, key_id_b64: str) -> dict | None:
         try:
             return await self.pool.fetchrow(
-                "SELECT public_key_pem, assert_counter AS counter FROM public_keys WHERE key_id_b64 = $1",
+                "SELECT public_key_pem, key_counter AS counter FROM public_keys WHERE key_id_b64 = $1",
                 key_id_b64,
             )
         except Exception as e:
@@ -98,9 +98,9 @@ class AppAttestPGService(PGService):
             await self.pool.fetchval(
                 """
                 UPDATE public_keys
-                SET assert_counter = $2,
+                SET key_counter = $2,
                     updated_at = NOW()
-                WHERE key_id_b64 = $1 AND assert_counter < $2
+                WHERE key_id_b64 = $1 AND key_counter < $2
                 RETURNING 1
                 """,
                 key_id_b64,
