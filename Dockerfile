@@ -2,8 +2,15 @@
 FROM python:3.12-slim
 
 RUN apt-get update && \
-    apt-get install -y postgresql-client libjemalloc2 && \
+    apt-get install -y postgresql-client libjemalloc2 curl ca-certificates && \
     rm -rf /var/lib/apt/lists/*
+
+# pgroll for zero-downtime migrations (scripts/migrate-app-attest-database.sh).
+# Pinned to the version that generates pgroll/*.json.
+ARG PGROLL_VERSION=0.16.3
+RUN curl -fsSL -o /usr/local/bin/pgroll \
+      "https://github.com/xataio/pgroll/releases/download/v${PGROLL_VERSION}/pgroll.linux.$(dpkg --print-architecture)" && \
+    chmod +x /usr/local/bin/pgroll
 
 # Set the working directory
 WORKDIR /app

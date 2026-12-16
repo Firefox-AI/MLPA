@@ -6,6 +6,7 @@ import pytest
 
 from mlpa.core.config import GUEST_CAPACITY_ID, USER_CAPACITY_ID, Env, env
 from mlpa.core.services.app_attest_pg_service import AppAttestPGService
+from mlpa.core.services.litellm_pg_service import LiteLLMPGService
 from mlpa.core.services.pg_service import PGService
 
 
@@ -41,6 +42,80 @@ async def test_connect_respects_per_pool_statement_timeout_override(mocker):
 
     _, kwargs = create_pool.call_args
     assert kwargs["server_settings"]["statement_timeout"] == "1234ms"
+
+
+async def test_connect_omits_search_path_by_default(mocker):
+    """Without a search_path the pool keeps the Postgres default (public)."""
+    create_pool = mocker.patch(
+        "mlpa.core.services.pg_service.asyncpg.create_pool",
+        new=AsyncMock(return_value=MagicMock()),
+    )
+
+    service = PGService("some_db")
+    await service.connect()
+
+    _, kwargs = create_pool.call_args
+    assert "search_path" not in kwargs["server_settings"]
+    assert "init" not in kwargs
+    assert "reset" not in kwargs
+
+
+async def test_connect_sets_search_path_with_set_not_startup_param(mocker):
+    """search_path is SET on connect (PgBouncer ignores it as a startup param)."""
+    create_pool = mocker.patch(
+        "mlpa.core.services.pg_service.asyncpg.create_pool",
+        new=AsyncMock(return_value=MagicMock()),
+    )
+
+    service = PGService("some_db", search_path="public_e5b8f2c4a913")
+    await service.connect()
+
+    _, kwargs = create_pool.call_args
+    assert "search_path" not in kwargs["server_settings"]
+
+    conn = MagicMock(execute=AsyncMock())
+    await kwargs["init"](conn)
+    conn.execute.assert_awaited_once_with('SET search_path TO "public_e5b8f2c4a913";')
+
+
+async def test_reset_reapplies_search_path_after_reset_all(mocker):
+    """The release reset re-SETs search_path after asyncpg's RESET ALL."""
+    create_pool = mocker.patch(
+        "mlpa.core.services.pg_service.asyncpg.create_pool",
+        new=AsyncMock(return_value=MagicMock()),
+    )
+
+    service = PGService("some_db", search_path="public_e5b8f2c4a913")
+    await service.connect()
+
+    _, kwargs = create_pool.call_args
+    conn = MagicMock(
+        execute=AsyncMock(),
+        get_reset_query=MagicMock(return_value="CLOSE ALL;\nRESET ALL;"),
+    )
+    await kwargs["reset"](conn)
+    conn.execute.assert_awaited_once_with(
+        'CLOSE ALL;\nRESET ALL;\nSET search_path TO "public_e5b8f2c4a913";'
+    )
+
+
+def test_app_attest_pool_uses_app_attest_db_schema(mocker):
+    """APP_ATTEST_DB_SCHEMA pins only the app_attest pool's search_path."""
+    mocker.patch.object(env, "APP_ATTEST_DB_SCHEMA", "public_e5b8f2c4a913")
+
+    assert AppAttestPGService(MagicMock()).search_path == "public_e5b8f2c4a913"
+    assert LiteLLMPGService().search_path is None
+
+
+def test_app_attest_pool_sets_public_without_pgroll_migration(mocker):
+    """With no pgroll version schema, app_attest still sets public explicitly."""
+    mocker.patch.object(env, "APP_ATTEST_DB_SCHEMA", None)
+    mocker.patch(
+        "mlpa.core.services.app_attest_pg_service.app_attest_schema",
+        return_value=None,
+    )
+
+    assert AppAttestPGService(MagicMock()).search_path == "public"
 
 
 def _mock_maintenance_conn():

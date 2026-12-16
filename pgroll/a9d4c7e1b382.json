@@ -1,0 +1,11 @@
+{
+  "operations": [
+    {
+      "rename_column": {
+        "from": "counter",
+        "table": "public_keys",
+        "to": "sign_count"
+      }
+    }
+  ]
+}

@@ -47,3 +47,18 @@ repos:
         language: system
         pass_filenames: false
         files: ^(src/mlpa/.*\.(py|pyi)|pyproject\.toml)$
+
+      # Writes pgroll/<head>.json for the newest Alembic revision (never overwrites).
+      - id: pgroll-generate
+        name: pgroll migration from Alembic head
+        entry: uv run python scripts/pgroll_generate_migrations.py
+        language: system
+        pass_filenames: false
+        files: ^(alembic/versions/.*\.py|pgroll/.*)$
+
+      # `pgroll convert` leaves TODO placeholders for up/down SQL.
+      - id: pgroll-no-todo
+        name: pgroll migrations have no TODO placeholders
+        language: pygrep
+        entry: TODO
+        files: ^pgroll/.*\.json$

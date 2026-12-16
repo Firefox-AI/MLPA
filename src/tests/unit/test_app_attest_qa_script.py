@@ -8,17 +8,6 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 
 
-class _FakeAppAttestPG:
-    async def connect(self):
-        pass
-
-    async def disconnect(self):
-        pass
-
-    async def get_key(self, key_id_b64: str):
-        return {"counter": 0}
-
-
 def _load_app_attest_qa_script():
     path = (
         Path(__file__).resolve().parents[3]
@@ -35,9 +24,10 @@ def _load_app_attest_qa_script():
 
 
 @pytest.mark.asyncio
-async def test_generate_assertion_object_matches_pyattest_shape():
+async def test_generate_assertion_object_matches_pyattest_shape(mocker):
     app_attest_qa = _load_app_attest_qa_script()
-    app_attest_qa.app_attest_pg = _FakeAppAttestPG()
+    # The counter is a Unix timestamp so the script needs no DB access.
+    mocker.patch.object(app_attest_qa.time, "time", return_value=1_797_000_000.5)
 
     private_key = ec.generate_private_key(ec.SECP256R1())
     assertion = await app_attest_qa.generate_assertion_object(
@@ -51,7 +41,7 @@ async def test_generate_assertion_object_matches_pyattest_shape():
     assert set(decoded) == {"authenticatorData", "signature"}
     assert isinstance(decoded["authenticatorData"], bytes)
     assert isinstance(decoded["signature"], bytes)
-    assert int.from_bytes(decoded["authenticatorData"][33:37], "big") == 1
+    assert int.from_bytes(decoded["authenticatorData"][33:37], "big") == 1_797_000_000
 
 
 def test_compute_payload_hash_matches_httpx_json_encoding():
