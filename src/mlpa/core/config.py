@@ -42,13 +42,12 @@ class Env(BaseSettings):
     # Example: `ai` and `memories` are coupled; `s2s`/`s2s-android` can bypass.
     MLPA_CAPPED_SERVICE_TYPES: set[str] = {"ai", "memories", "convo-starters"}
     MLPA_ADMISSION_LOCK_TIMEOUT_MS: int = 5000
+    # Both caps count identities seen within this window. The sweep frees
+    # claims older than that.
+    MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS: int = 30 * 24 * 3600
 
     # Guest capacity gate (AIPLAT-1447): same admission as above, own counter
-    # (mlpa_user_capacity row 2). Infra deletes guest claims (capacity_id = 2)
-    # with COALESCE(last_seen_at, created_at) older than the token TTL, and must
-    # then set row 2's current_identities to the remaining COUNT(*), otherwise
-    # slots only free up on MLPA restart. Refresh bumps last_seen_at, or admits
-    # the guest again when its claim was already cleaned up.
+    # (mlpa_user_capacity row 2). Refresh also counts as activity.
     # Turn MLPA_ENFORCE_GUEST_CAP on only after every pod runs this image, and
     # off before rolling back: older images' reconcile deletes all claims,
     # guest ones included, and never recounts row 2.
@@ -323,6 +322,12 @@ class Env(BaseSettings):
     USER_FEATURE_BUDGET_SEARCH_DEV_RPM_LIMIT: int = 200
     USER_FEATURE_BUDGET_SEARCH_DEV_TPM_LIMIT: int = 10000
 
+    USER_FEATURE_BUDGET_AGENT_DEV_BUDGET_ID: str = "end-user-budget-agent-dev"
+    USER_FEATURE_BUDGET_AGENT_DEV_BUDGET_DURATION: str = "1d"
+    USER_FEATURE_BUDGET_AGENT_DEV_MAX_BUDGET: float = 1.0
+    USER_FEATURE_BUDGET_AGENT_DEV_RPM_LIMIT: int = 200
+    USER_FEATURE_BUDGET_AGENT_DEV_TPM_LIMIT: int = 10000
+
     # Feature Traffic Contracts
     ENABLE_TRAFFIC_CONTRACT_ENFORCEMENT: bool = False
     TRAFFIC_CONTRACT_REDIS_KEY_PREFIX: str = "mlpa:traffic_contract"
@@ -580,6 +585,15 @@ class Env(BaseSettings):
                 "rpm_limit": self.USER_FEATURE_BUDGET_SEARCH_DEV_RPM_LIMIT,
                 "tpm_limit": self.USER_FEATURE_BUDGET_SEARCH_DEV_TPM_LIMIT,
             },
+            "agent-dev": {
+                "feature": self.FEATURE_SMART_WINDOW,
+                "auth_types": [AuthType.FXA],
+                "budget_id": self.USER_FEATURE_BUDGET_AGENT_DEV_BUDGET_ID,
+                "budget_duration": self.USER_FEATURE_BUDGET_AGENT_DEV_BUDGET_DURATION,
+                "max_budget": self.USER_FEATURE_BUDGET_AGENT_DEV_MAX_BUDGET,
+                "rpm_limit": self.USER_FEATURE_BUDGET_AGENT_DEV_RPM_LIMIT,
+                "tpm_limit": self.USER_FEATURE_BUDGET_AGENT_DEV_TPM_LIMIT,
+            },
         }
 
     @cached_property
@@ -650,6 +664,7 @@ class Env(BaseSettings):
             "agent-search-guest": self.MLPA_GUEST_VIRTUAL_KEY,
             "mochi-dev": self.MLPA_VIRTUAL_KEY,
             "search-dev": self.MLPA_VIRTUAL_KEY,
+            "agent-dev": self.MLPA_VIRTUAL_KEY,
         }
 
     @cached_property
@@ -689,6 +704,7 @@ class Env(BaseSettings):
         ]
         memories_purposes = ["memory-generation"]
         convo_starters_purposes = ["convo-starters-sidebar"]
+        agent_purposes = ["monitor", "research"]
         pass_butter = []
         return {
             "ai": ai_purposes,
@@ -711,9 +727,10 @@ class Env(BaseSettings):
             "widget-generation": pass_butter,
             "search-dev": pass_butter,
             "telemetry": ["chat"],
-            "agent": ["monitor", "research"],
+            "agent": agent_purposes,
+            "agent-dev": agent_purposes,
             "agent-search": ["research"],
-            "agent-guest": ["monitor", "research"],
+            "agent-guest": agent_purposes,
             "agent-search-guest": ["research"],
         }
 
@@ -886,13 +903,11 @@ class Env(BaseSettings):
     # Reaps sessions left idle mid-transaction (releasing their locks). Keep this
     # >= statement_timeout, since a transaction can legitimately span round-trips.
     PG_IDLE_IN_TX_TIMEOUT_MS: int = 10000
-    # Raised budget for heavy startup reconciliation, applied per-transaction via SET LOCAL.
-    PG_MAINTENANCE_STATEMENT_TIMEOUT_MS: int = 30000
     # Raised budget for admin reads that full-scan the user table (listing, counts).
     PG_ADMIN_READ_TIMEOUT_MS: int = 15000
     # Optional asyncpg client-side timeout (seconds, None = off). Unlike the SET
     # LOCAL budgets above, this one isn't relaxed by them, so keep it above
-    # PG_MAINTENANCE_STATEMENT_TIMEOUT_MS or it'll cancel those queries.
+    # PG_ADMIN_READ_TIMEOUT_MS or it'll cancel those queries.
     PG_COMMAND_TIMEOUT_S: float | None = None
     # Per-pod cache of existing LiteLLM end users read on every inference request
     # (0 = off). A block/unblock takes up to this long to reach other pods.
@@ -982,10 +997,10 @@ def capacity_settings(capacity_id: int) -> tuple[bool, int, set[str]]:
 
 
 def capacity_id_for_service_type(service_type: str) -> int | None:
-    """Capacity row a new user of this service type must be admitted to, if any."""
+    """Capacity row that counts users of this service type, if any."""
     for capacity_id in CAPACITY_SETTINGS:
-        enforced, _max, service_types = capacity_settings(capacity_id)
-        if enforced and service_type in service_types:
+        _enforced, _max, service_types = capacity_settings(capacity_id)
+        if service_type in service_types:
             return capacity_id
     return None
 
@@ -1455,6 +1470,6 @@ PLAY_VERIFY_RESPONSES: dict[int | str, dict[str, Any]] = {
     },
 }
 
-SENSITIVE_FIELDS_TO_SCRUB_FROM_SENTRY = ["messages"]
+SENSITIVE_FIELDS_TO_SCRUB_FROM_SENTRY = ["messages", "items"]
 
 SENSITIVE_HEADERS_TO_SCRUB_FROM_SENTRY = ["litellm-virtual-key"]

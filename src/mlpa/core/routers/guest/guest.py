@@ -19,6 +19,7 @@ from mlpa.core.config import (
 from mlpa.core.logger import logger
 from mlpa.core.prometheus_metrics import metrics
 from mlpa.core.services.services import app_attest_pg
+from mlpa.core.utils import capacity_full
 
 router = APIRouter()
 
@@ -247,17 +248,8 @@ async def refresh_guest_token(authorization: str = Header("")):
         )
 
     sub = payload["sub"]
-    admitted = True
-    if not await app_attest_pg.touch_guest_claim(sub):
-        # Infra cleanup frees claims idle for a token TTL, but refresh can
-        # bring the guest back later. Claim again so the cap counts it.
-        admitted, _ = await app_attest_pg.admit_managed_base_identity(
-            sub, GUEST_CAPACITY_ID
-        )
-    if not admitted:
-        raise HTTPException(
-            status_code=403, detail={"error": ERROR_CODE_MAX_GUESTS_REACHED}
-        )
+    if not await app_attest_pg.mark_active(sub, GUEST_CAPACITY_ID):
+        raise capacity_full(GUEST_CAPACITY_ID)
 
     metrics.guest_tokens_issued_total.labels(flow="refresh").inc()
     return JSONResponse(

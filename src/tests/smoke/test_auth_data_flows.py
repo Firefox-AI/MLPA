@@ -400,23 +400,13 @@ def test_play_integrity_happy_path_shape(smoke_client, smoke_is_remote, mocker):
     _assert_chat_response(response)
 
 
-def test_fxa_happy_path_shape(smoke_client, smoke_fxa_token):
+@pytest.mark.parametrize("purpose", ["chat", "convo-starters-sidebar"])
+def test_fxa_happy_path_shape(smoke_client, smoke_fxa_token, purpose):
     response = _post_json(
         smoke_client,
         "/v1/chat/completions",
         _chat_payload(),
-        headers=_fxa_headers(smoke_fxa_token, "ai", "chat"),
-    )
-
-    _assert_chat_response(response)
-
-
-def test_smartwindow_happy_path_shape(smoke_client, smoke_fxa_token):
-    response = _post_json(
-        smoke_client,
-        "/v1/chat/completions",
-        _chat_payload(),
-        headers=_fxa_headers(smoke_fxa_token, "ai", "convo-starters-sidebar"),
+        headers=_fxa_headers(smoke_fxa_token, "ai", purpose),
     )
 
     _assert_chat_response(response)

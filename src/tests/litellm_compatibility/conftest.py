@@ -16,7 +16,6 @@ from tests.fixtures import (  # noqa: F401
     proxy,
     real_backend_client,
     redis_client,
-    use_real_get_or_create_user,
 )
 from tests.helpers import real_backend_available
 

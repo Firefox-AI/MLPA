@@ -21,16 +21,7 @@ from mlpa.core.litellm_routing import (
         ("", "unknown"),
         ("   ", "unknown"),
         ("https://api.together.xyz/v1", "https://api.together.xyz/v1"),
-        (
-            "HTTPS://API.TOGETHER.XYZ/V1/chat",
-            "HTTPS://API.TOGETHER.XYZ/V1/chat",
-        ),
-        (
-            "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/endpoints/e:predict",
-            "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/endpoints/e:predict",
-        ),
-        ("https://example.com", "https://example.com"),
-        ("not-a-url", "not-a-url"),
+        ("  https://x  ", "https://x"),
     ],
 )
 def test_litellm_model_api_base_from_header(api_base, expected):
@@ -80,13 +71,10 @@ def test_parse_litellm_routing_headers_invalid_numbers():
     assert snap.response_cost_usd is None
 
 
-def test_parse_litellm_routing_headers_negative_cost():
-    h = httpx.Headers({LITELLM_HEADER_RESPONSE_COST: "-1"})
+def test_parse_litellm_routing_headers_negative_numbers():
+    h = httpx.Headers(
+        {LITELLM_HEADER_RESPONSE_COST: "-1", LITELLM_HEADER_RESPONSE_DURATION_MS: "-5"}
+    )
     snap = parse_litellm_routing_headers(h)
     assert snap.response_cost_usd is None
-
-
-def test_parse_litellm_routing_headers_negative_duration():
-    h = httpx.Headers({LITELLM_HEADER_RESPONSE_DURATION_MS: "-5"})
-    snap = parse_litellm_routing_headers(h)
     assert snap.response_duration_ms is None

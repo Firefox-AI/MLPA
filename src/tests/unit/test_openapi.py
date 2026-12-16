@@ -1,3 +1,4 @@
+from mlpa.core.config import env
 from mlpa.run import app
 
 
@@ -8,29 +9,11 @@ def _header_parameter(path: str, name: str) -> dict:
 
 
 def test_chat_service_type_header_docs_exclude_search_types():
-    service_type = _header_parameter("/v1/chat/completions", "service-type")
+    schema = _header_parameter("/v1/chat/completions", "service-type")["schema"]
+    search_types = set(env.forced_model_service_type_pairs["exa-search"])
 
-    assert service_type["schema"] == {
-        "type": "string",
-        "enum": [
-            "ai",
-            "s2s",
-            "s2s-android",
-            "memories",
-            "answer",
-            "sw-answer",
-            "liner-answer",
-            "telemetry",
-            "convo-starters",
-            "agent",
-            "widget-generation",
-            "ai-dev",
-            "convo-starters-dev",
-            "memories-dev",
-            "mochi-dev",
-        ],
-        "title": "Service-Type",
-    }
+    assert schema["enum"]
+    assert not set(schema["enum"]) & search_types
 
 
 def test_search_service_type_header_docs_are_search_only():

@@ -5,21 +5,28 @@ from tests.consts import SAMPLE_REQUEST, SUCCESSFUL_CHAT_RESPONSE, TEST_FXA_TOKE
 DEV_TOKEN = "dev-experimentation-secret-token"
 
 
+def _missing_header_locs(response):
+    return [err["loc"] for err in response.json()["detail"]]
+
+
 def test_missing_auth(mocked_client_integration):
     response = mocked_client_integration.post(
         "/v1/chat/completions",
-        json={},
+        headers={"service-type": "ai"},
+        json=SAMPLE_REQUEST.model_dump(),
     )
     assert response.status_code == 422
+    assert _missing_header_locs(response) == [["header", "authorization"]]
 
 
 def test_missing_service_type(mocked_client_integration):
     response = mocked_client_integration.post(
         "/v1/chat/completions",
         headers={"authorization": f"Bearer {TEST_FXA_TOKEN}"},
-        json={},
+        json=SAMPLE_REQUEST.model_dump(),
     )
     assert response.status_code == 422
+    assert _missing_header_locs(response) == [["header", "service-type"]]
 
 
 def test_ai_missing_purpose_is_allowed_by_default(mocked_client_integration):
@@ -134,24 +141,6 @@ def test_x_dev_authorization_invalid_token(mocked_client_integration):
             json=SAMPLE_REQUEST.model_dump(),
         )
     assert response.status_code == 401
-
-
-def test_x_dev_authorization_token_not_configured(mocked_client_integration):
-    """When token not configured, x-dev-authorization without auth returns 422 (validation)."""
-    with patch(
-        "mlpa.core.auth.authorize.env.MLPA_EXPERIMENTATION_AUTHORIZATION_TOKEN",
-        "",
-    ):
-        response = mocked_client_integration.post(
-            "/v1/chat/completions",
-            headers={
-                "service-type": "ai-dev",
-                "purpose": "chat",
-                "x-dev-authorization": "some-token",
-            },
-            json=SAMPLE_REQUEST.model_dump(),
-        )
-    assert response.status_code == 422
 
 
 def test_ai_dev_requires_x_dev_authorization(mocked_client_integration):

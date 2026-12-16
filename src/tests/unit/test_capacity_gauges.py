@@ -1,4 +1,5 @@
 import asyncio
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -13,8 +14,18 @@ def service():
     svc.pg = MagicMock()
     svc.pg.fetch = AsyncMock(
         return_value=[
-            {"id": USER_CAPACITY_ID, "max_identities": 100, "current_identities": 7},
-            {"id": GUEST_CAPACITY_ID, "max_identities": 50, "current_identities": 3},
+            {
+                "id": USER_CAPACITY_ID,
+                "max_identities": 100,
+                "current_identities": 7,
+                "last_swept_at": datetime.fromtimestamp(1_700_000_000, UTC),
+            },
+            {
+                "id": GUEST_CAPACITY_ID,
+                "max_identities": 50,
+                "current_identities": 3,
+                "last_swept_at": None,
+            },
         ]
     )
     return svc
@@ -32,6 +43,9 @@ async def test_refresh_sets_gauges_from_db(service, metrics_spy, mocker):
     assert metrics_spy.value("capacity_enforced", pool="guest") == 1
     assert metrics_spy.value("capacity_enforced", pool="user") == 0
     assert metrics_spy.value("guest_enabled") == 1
+    assert (
+        metrics_spy.value("capacity_last_swept_timestamp", pool="user") == 1_700_000_000
+    )
 
 
 async def test_refresh_db_error_keeps_last_values(service, metrics_spy):

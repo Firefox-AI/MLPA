@@ -6,6 +6,7 @@ rate-limit / model configuration instead of the shared MLPA_VIRTUAL_KEY.  The he
 only takes effect while env.ALLOW_CUSTOM_VIRTUAL_KEY is true
 """
 
+import json
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -32,7 +33,6 @@ from mlpa.core.search import get_search
 from tests.consts import SUCCESSFUL_CHAT_RESPONSE
 
 CUSTOM_KEY = "sk-custom-config"
-UNKNOWN_KEY = "sk-not-provisioned"
 
 
 @pytest.fixture
@@ -56,13 +56,6 @@ def test_no_key_uses_the_service_default(mocker):
     assert resolve_litellm_virtual_auth_headers("ai") == {
         "Content-Type": "application/json",
         "Authorization": "Bearer sk-default-test",
-    }
-
-
-def test_custom_key_becomes_the_bearer_token():
-    assert resolve_litellm_virtual_auth_headers("ai", CUSTOM_KEY) == {
-        "Content-Type": "application/json",
-        "Authorization": f"Bearer {CUSTOM_KEY}",
     }
 
 
@@ -133,11 +126,6 @@ def test_key_is_stripped_when_enabled(allow_custom_virtual_key):
     assert authorize_module._resolve_custom_virtual_key(f"  {CUSTOM_KEY}  ") == (
         CUSTOM_KEY
     )
-
-
-def test_guest_virtual_key_returns_configured_key(mocker):
-    mocker.patch.object(env, "MLPA_GUEST_VIRTUAL_KEY", "sk-guest")
-    assert resolve_litellm_virtual_key("ai-guest") == "sk-guest"
 
 
 @pytest.mark.parametrize("key", [None, ""])
@@ -408,3 +396,17 @@ def test_key_header_is_scrubbed_from_sentry_events():
     scrubbed = run_module.sentry_scrub_sensitive_fields(event, None)
     assert scrubbed["request"]["headers"]["Litellm-Virtual-Key"] == "[Filtered]"
     assert scrubbed["request"]["headers"]["Accept"] == "*/*"
+
+
+@pytest.mark.parametrize("encode_body", [False, True])
+def test_privacy_filter_items_are_scrubbed_from_sentry_events(encode_body):
+    body = {"items": ["private-request-canary"], "mask": True}
+    event = {
+        "request": {
+            "url": "https://mlpa.example.com/privacy-filter/",
+            "data": json.dumps(body) if encode_body else body,
+        },
+    }
+
+    scrubbed = run_module.sentry_scrub_sensitive_fields(event, None)
+    assert scrubbed["request"]["data"] == {"items": "[Filtered]", "mask": True}

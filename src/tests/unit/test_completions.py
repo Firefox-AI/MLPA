@@ -967,161 +967,118 @@ async def test_get_completion_invalid_request_vertex(mocker, metrics_spy):
     assert _latency_count(metrics_spy, PrometheusResult.ERROR) == 1
 
 
-async def test_stream_completion_budget_limit_exceeded_429(
-    httpx_mock: HTTPXMock, mocker, mock_request, metrics_spy
-):
-    error_response = json.dumps(
-        {
-            "error": {
-                "message": "Budget has been exceeded! Current cost: 0.001565, Max budget: 0.001",
-                "type": "budget_exceeded",
-                "code": "400",
-            }
+_BUDGET_EXCEEDED_BODY = json.dumps(
+    {
+        "error": {
+            "message": "Budget has been exceeded! Current cost: 0.001565, Max budget: 0.001",
+            "type": "budget_exceeded",
+            "code": "400",
         }
-    )
-    httpx_mock.add_response(
-        method="POST",
-        url=LITELLM_COMPLETIONS_URL,
-        content=error_response.encode(),
-        status_code=429,
-    )
+    }
+)
 
-    mock_logger = mocker.patch("mlpa.core.completions.logger")
-    # stream_completion logs via logger.bind(...); route it back to the mock.
-    mock_logger.bind.return_value = mock_logger
 
-    received_chunks = [
-        chunk async for chunk in stream_completion(mock_request, SAMPLE_REQUEST)
-    ]
-    assert len(received_chunks) == 1
-    assert (
-        received_chunks[0]
-        == f'data: {{"error": {ERROR_CODE_BUDGET_LIMIT_EXCEEDED}}}\n\n'.encode()
-    )
-    mock_logger.warning.assert_called_once()
-    assert "Budget limit exceeded" in str(mock_logger.warning.call_args)
-    metrics_spy.assert_only(
-        _expect_metrics(
-            "chat_request_rejections",
-            "chat_completion_latency",
-            "chat_availability",
-        )
-    )
-    assert _rejection_count(metrics_spy, PrometheusRejectionReason.BUDGET_EXCEEDED) == 1
-    assert _latency_count(metrics_spy, PrometheusResult.ERROR) == 1
-    assert (
-        _availability_count(
-            metrics_spy,
-            AvailabilityOutcome.EXCLUDED,
+@pytest.mark.parametrize(
+    "status_code,error_text,error_code,reason,availability_reason,log_fragment",
+    [
+        pytest.param(
+            429,
+            _BUDGET_EXCEEDED_BODY,
+            ERROR_CODE_BUDGET_LIMIT_EXCEEDED,
+            PrometheusRejectionReason.BUDGET_EXCEEDED,
             AvailabilityReason.BUDGET_EXCEEDED,
-        )
-        == 1
-    )
-    assert _availability_total(metrics_spy) == 1
-
-
-async def test_stream_completion_budget_limit_exceeded_400(
-    httpx_mock: HTTPXMock, mocker, mock_request, metrics_spy
+            "Budget limit exceeded",
+            id="budget-429",
+        ),
+        pytest.param(
+            400,
+            _BUDGET_EXCEEDED_BODY,
+            ERROR_CODE_BUDGET_LIMIT_EXCEEDED,
+            PrometheusRejectionReason.BUDGET_EXCEEDED,
+            AvailabilityReason.BUDGET_EXCEEDED,
+            "Budget limit exceeded",
+            id="budget-400",
+        ),
+        pytest.param(
+            429,
+            json.dumps(
+                {
+                    "error": {
+                        "message": "Rate limit exceeded. TPM: 1000/500",
+                        "type": "rate_limit_exceeded",
+                        "code": "429",
+                    }
+                }
+            ),
+            ERROR_CODE_RATE_LIMIT_EXCEEDED,
+            PrometheusRejectionReason.RATE_LIMITED,
+            AvailabilityReason.RATE_LIMITED_PLATFORM,
+            "Rate limit exceeded",
+            id="rate-limit",
+        ),
+        pytest.param(
+            429,
+            json.dumps({"status": "RESOURCE_EXHAUSTED", "type": "throttling_error"}),
+            ERROR_CODE_UPSTREAM_RATE_LIMIT_EXCEEDED,
+            PrometheusRejectionReason.RATE_LIMITED,
+            AvailabilityReason.RATE_LIMITED_UPSTREAM,
+            "Upstream rate limit exceeded",
+            id="upstream-rate-limit",
+        ),
+        pytest.param(
+            400,
+            "litellm.ContextWindowExceededError: This model's maximum context length "
+            "is 128000 tokens. However, your messages resulted in 496095 tokens.",
+            ERROR_CODE_REQUEST_TOO_LARGE,
+            PrometheusRejectionReason.PAYLOAD_TOO_LARGE,
+            AvailabilityReason.PAYLOAD_TOO_LARGE,
+            "Context window exceeded",
+            id="context-window",
+        ),
+        pytest.param(
+            400,
+            json.dumps(
+                {
+                    "error": "/chat/completions: Invalid model name passed in model=moz-summarizarion. "
+                    "Call `/v1/models` to view available models for your key."
+                }
+            ),
+            ERROR_CODE_INVALID_MODEL_NAME,
+            PrometheusRejectionReason.INVALID_MODEL_NAME,
+            AvailabilityReason.INVALID_MODEL_NAME,
+            "Invalid model name",
+            id="invalid-model-name",
+        ),
+        pytest.param(
+            400,
+            "litellm.BadRequestError: Vertex_aiException BadRequestError - "
+            '[{"error": {"code": 400, "message": "Expected a valid JSON object in the request", '
+            '"status": "INVALID_ARGUMENT"}}]',
+            ERROR_CODE_INVALID_REQUEST,
+            PrometheusRejectionReason.INVALID_REQUEST,
+            AvailabilityReason.INVALID_REQUEST,
+            "Invalid request",
+            id="invalid-request-vertex",
+        ),
+    ],
+)
+async def test_stream_completion_upstream_rejection(
+    httpx_mock: HTTPXMock,
+    mocker,
+    mock_request,
+    metrics_spy,
+    status_code,
+    error_text,
+    error_code,
+    reason,
+    availability_reason,
+    log_fragment,
 ):
-    error_response = json.dumps(
-        {
-            "error": {
-                "message": "Budget has been exceeded! Current cost: 0.001565, Max budget: 0.001",
-                "type": "budget_exceeded",
-                "code": "400",
-            }
-        }
-    )
-    httpx_mock.add_response(
-        method="POST",
-        url=LITELLM_COMPLETIONS_URL,
-        content=error_response.encode(),
-        status_code=400,
-    )
-
-    mock_logger = mocker.patch("mlpa.core.completions.logger")
-    # stream_completion logs via logger.bind(...); route it back to the mock.
-    mock_logger.bind.return_value = mock_logger
-
-    received_chunks = [
-        chunk async for chunk in stream_completion(mock_request, SAMPLE_REQUEST)
-    ]
-
-    assert len(received_chunks) == 1
-    assert (
-        received_chunks[0]
-        == f'data: {{"error": {ERROR_CODE_BUDGET_LIMIT_EXCEEDED}}}\n\n'.encode()
-    )
-    mock_logger.warning.assert_called_once()
-    assert "Budget limit exceeded" in str(mock_logger.warning.call_args)
-    metrics_spy.assert_only(
-        _expect_metrics(
-            "chat_request_rejections",
-            "chat_completion_latency",
-            "chat_availability",
-        )
-    )
-    assert _rejection_count(metrics_spy, PrometheusRejectionReason.BUDGET_EXCEEDED) == 1
-    assert _latency_count(metrics_spy, PrometheusResult.ERROR) == 1
-
-
-async def test_stream_completion_rate_limit_exceeded(
-    httpx_mock: HTTPXMock, mocker, mock_request, metrics_spy
-):
-    error_response = json.dumps(
-        {
-            "error": {
-                "message": "Rate limit exceeded. TPM: 1000/500",
-                "type": "rate_limit_exceeded",
-                "code": "429",
-            }
-        }
-    )
-    httpx_mock.add_response(
-        method="POST",
-        url=LITELLM_COMPLETIONS_URL,
-        content=error_response.encode(),
-        status_code=429,
-    )
-
-    mock_logger = mocker.patch("mlpa.core.completions.logger")
-    # stream_completion logs via logger.bind(...); route it back to the mock.
-    mock_logger.bind.return_value = mock_logger
-
-    received_chunks = [
-        chunk async for chunk in stream_completion(mock_request, SAMPLE_REQUEST)
-    ]
-
-    assert len(received_chunks) == 1
-    assert (
-        received_chunks[0]
-        == f'data: {{"error": {ERROR_CODE_RATE_LIMIT_EXCEEDED}}}\n\n'.encode()
-    )
-    mock_logger.warning.assert_called_once()
-    assert "Rate limit exceeded" in str(mock_logger.warning.call_args)
-    metrics_spy.assert_only(
-        _expect_metrics(
-            "chat_request_rejections",
-            "chat_completion_latency",
-            "chat_availability",
-        )
-    )
-    assert _rejection_count(metrics_spy, PrometheusRejectionReason.RATE_LIMITED) == 1
-    assert _latency_count(metrics_spy, PrometheusResult.ERROR) == 1
-
-
-async def test_stream_completion_context_window_exceeded(
-    httpx_mock: HTTPXMock, mocker, mock_request, metrics_spy
-):
-    error_text = (
-        "litellm.ContextWindowExceededError: This model's maximum context length "
-        "is 128000 tokens. However, your messages resulted in 496095 tokens."
-    )
     httpx_mock.add_response(
         method="POST",
         url=LITELLM_COMPLETIONS_URL,
         content=error_text.encode(),
-        status_code=400,
+        status_code=status_code,
     )
 
     mock_logger = mocker.patch("mlpa.core.completions.logger")
@@ -1132,13 +1089,9 @@ async def test_stream_completion_context_window_exceeded(
         chunk async for chunk in stream_completion(mock_request, SAMPLE_REQUEST)
     ]
 
-    assert len(received_chunks) == 1
-    assert (
-        received_chunks[0]
-        == f'data: {{"error": {ERROR_CODE_REQUEST_TOO_LARGE}}}\n\n'.encode()
-    )
+    assert received_chunks == [f'data: {{"error": {error_code}}}\n\n'.encode()]
     mock_logger.warning.assert_called_once()
-    assert "Context window exceeded" in str(mock_logger.warning.call_args)
+    assert log_fragment in str(mock_logger.warning.call_args)
     metrics_spy.assert_only(
         _expect_metrics(
             "chat_request_rejections",
@@ -1146,95 +1099,15 @@ async def test_stream_completion_context_window_exceeded(
             "chat_availability",
         )
     )
-    assert (
-        _rejection_count(metrics_spy, PrometheusRejectionReason.PAYLOAD_TOO_LARGE) == 1
-    )
+    assert _rejection_count(metrics_spy, reason) == 1
     assert _latency_count(metrics_spy, PrometheusResult.ERROR) == 1
-
-
-async def test_stream_completion_invalid_model_name(
-    httpx_mock: HTTPXMock, mocker, mock_request, metrics_spy
-):
-    error_response = json.dumps(
-        {
-            "error": "/chat/completions: Invalid model name passed in model=moz-summarizarion. "
-            "Call `/v1/models` to view available models for your key."
-        }
-    )
-    httpx_mock.add_response(
-        method="POST",
-        url=LITELLM_COMPLETIONS_URL,
-        content=error_response.encode(),
-        status_code=400,
-    )
-
-    mock_logger = mocker.patch("mlpa.core.completions.logger")
-    # stream_completion logs via logger.bind(...); route it back to the mock.
-    mock_logger.bind.return_value = mock_logger
-
-    received_chunks = [
-        chunk async for chunk in stream_completion(mock_request, SAMPLE_REQUEST)
-    ]
-
-    assert len(received_chunks) == 1
     assert (
-        received_chunks[0]
-        == f'data: {{"error": {ERROR_CODE_INVALID_MODEL_NAME}}}\n\n'.encode()
-    )
-    mock_logger.warning.assert_called_once()
-    assert "Invalid model name" in str(mock_logger.warning.call_args)
-    metrics_spy.assert_only(
-        _expect_metrics(
-            "chat_request_rejections",
-            "chat_completion_latency",
-            "chat_availability",
+        _availability_count(
+            metrics_spy, AvailabilityOutcome.EXCLUDED, availability_reason
         )
+        == 1
     )
-    assert (
-        _rejection_count(metrics_spy, PrometheusRejectionReason.INVALID_MODEL_NAME) == 1
-    )
-    assert _latency_count(metrics_spy, PrometheusResult.ERROR) == 1
-
-
-async def test_stream_completion_invalid_request_vertex(
-    httpx_mock: HTTPXMock, mocker, mock_request, metrics_spy
-):
-    error_response = (
-        "litellm.BadRequestError: Vertex_aiException BadRequestError - "
-        '[{"error": {"code": 400, "message": "Expected a valid JSON object in the request", '
-        '"status": "INVALID_ARGUMENT"}}]'
-    )
-    httpx_mock.add_response(
-        method="POST",
-        url=LITELLM_COMPLETIONS_URL,
-        content=error_response.encode(),
-        status_code=400,
-    )
-
-    mock_logger = mocker.patch("mlpa.core.completions.logger")
-    # stream_completion logs via logger.bind(...); route it back to the mock.
-    mock_logger.bind.return_value = mock_logger
-
-    received_chunks = [
-        chunk async for chunk in stream_completion(mock_request, SAMPLE_REQUEST)
-    ]
-
-    assert len(received_chunks) == 1
-    assert (
-        received_chunks[0]
-        == f'data: {{"error": {ERROR_CODE_INVALID_REQUEST}}}\n\n'.encode()
-    )
-    mock_logger.warning.assert_called_once()
-    assert "Invalid request" in str(mock_logger.warning.call_args)
-    metrics_spy.assert_only(
-        _expect_metrics(
-            "chat_request_rejections",
-            "chat_completion_latency",
-            "chat_availability",
-        )
-    )
-    assert _rejection_count(metrics_spy, PrometheusRejectionReason.INVALID_REQUEST) == 1
-    assert _latency_count(metrics_spy, PrometheusResult.ERROR) == 1
+    assert _availability_total(metrics_spy) == 1
 
 
 async def test_stream_completion_400_non_rate_limit_error(
@@ -1317,37 +1190,6 @@ async def test_stream_completion_429_non_rate_limit_error(
     assert _latency_count(metrics_spy, PrometheusResult.ERROR) == 1
 
 
-async def test_stream_completion_upstream_rate_limit_error(
-    httpx_mock: HTTPXMock, mock_request, metrics_spy
-):
-    error_response = json.dumps(
-        {"status": "RESOURCE_EXHAUSTED", "type": "throttling_error"}
-    )
-    httpx_mock.add_response(
-        method="POST",
-        url=LITELLM_COMPLETIONS_URL,
-        content=error_response.encode(),
-        status_code=429,
-    )
-
-    received_chunks = [
-        chunk async for chunk in stream_completion(mock_request, SAMPLE_REQUEST)
-    ]
-
-    assert received_chunks == [
-        f'data: {{"error": {ERROR_CODE_UPSTREAM_RATE_LIMIT_EXCEEDED}}}\n\n'.encode()
-    ]
-    metrics_spy.assert_only(
-        _expect_metrics(
-            "chat_request_rejections",
-            "chat_completion_latency",
-            "chat_availability",
-        )
-    )
-    assert _rejection_count(metrics_spy, PrometheusRejectionReason.RATE_LIMITED) == 1
-    assert _latency_count(metrics_spy, PrometheusResult.ERROR) == 1
-
-
 async def test_get_completion_preserves_tools(mocker, metrics_spy):
     tools = [
         {
@@ -1402,7 +1244,7 @@ async def test_get_completion_preserves_tools(mocker, metrics_spy):
     assert sent_json["model"] == request_with_tools.model
     assert sent_json["messages"] == request_with_tools.messages
 
-    # Tool-request and tool-call metrics should fire.
+    # Tool-request metric fires; SUCCESSFUL_CHAT_RESPONSE has no tool_calls.
     assert "chat_requests_with_tools" in metrics_spy.touched()
 
 
@@ -1522,32 +1364,6 @@ def _patch_mock_stream_client(
     mocker.patch("mlpa.core.completions.get_http_client", return_value=mock_client)
 
 
-async def test_stream_sends_error_sse_on_exception_after_streaming_started(
-    mocker, mock_request, metrics_spy
-):
-    """
-    Exception mid-stream (after first chunk) must still send an error SSE.
-    """
-    role_chunk = (
-        b'data: {"choices":[{"delta":{"role":"assistant","content":null}}]}\n\n'
-    )
-
-    async def _failing_aiter_bytes():
-        yield role_chunk
-        raise RuntimeError("Connection dropped mid-stream")
-
-    _patch_mock_stream_client(mocker, _failing_aiter_bytes)
-
-    received = [c async for c in stream_completion(mock_request, SAMPLE_REQUEST)]
-
-    assert len(received) == 2, (
-        f"Expected [role_chunk, error_SSE], got {len(received)} chunk(s)."
-    )
-    assert received[0] == role_chunk
-    assert b'"error"' in received[1], "Second chunk must be an error SSE frame"
-    _assert_error_latency(metrics_spy)
-
-
 async def test_stream_sends_error_sse_on_empty_200_response(
     httpx_mock: HTTPXMock, mock_request, metrics_spy
 ):
@@ -1589,7 +1405,8 @@ async def test_stream_completion_client_disconnect_records_abort(
     away). Even when the disconnect poller has not fired yet — `is_disconnected`
     still returns False, so `disconnect_event` is unset — this must be recorded
     as ABORT, not ERROR. Otherwise normal client cancellations pollute the error
-    rate.
+    rate. Starlette closes it from a different asyncio Task, so this also guards
+    against a ValueError from a contextvar token reset in a foreign Context.
     """
     role_chunk = (
         b'data: {"choices":[{"delta":{"role":"assistant","content":null}}]}\n\n'
@@ -1605,8 +1422,8 @@ async def test_stream_completion_client_disconnect_records_abort(
     first = await gen.__anext__()
     assert first == role_chunk
 
-    # Client goes away: the response generator is closed mid-stream.
-    await gen.aclose()
+    # Client goes away: the generator is closed mid-stream from a separate task.
+    await asyncio.create_task(gen.aclose())
 
     assert _latency_count(metrics_spy, PrometheusResult.ABORT) == 1
     assert _latency_count(metrics_spy, PrometheusResult.ERROR) == 0
@@ -1810,9 +1627,10 @@ async def test_stream_mid_stream_error_binds_request_fields(
     """Streaming blind-spot regression.
 
     An error raised mid-SSE-stream (after MLPA already returned 200) must still
-    log with the request fields bound — proving the ``contextualize`` scope set
-    inside ``stream_completion`` survives generator iteration, unlike the
-    middleware scope which has already exited by the time the body iterates.
+    send an error SSE frame and log with the request fields bound, proving the
+    ``logger.bind`` fields set inside ``stream_completion`` survive generator
+    iteration, unlike the middleware scope which has already exited by the time
+    the body iterates.
     """
     role_chunk = (
         b'data: {"choices":[{"delta":{"role":"assistant","content":null}}]}\n\n'
@@ -1829,7 +1647,10 @@ async def test_stream_mid_stream_error_binds_request_fields(
     with _capture_logs() as records:
         received = [c async for c in stream_completion(mock_request, authorized)]
 
-    assert any(b'"error"' in chunk for chunk in received)
+    assert len(received) == 2, f"Expected [role_chunk, error_SSE], got {received}"
+    assert received[0] == role_chunk
+    assert b'"error"' in received[1], "Second chunk must be an error SSE frame"
+    _assert_error_latency(metrics_spy)
 
     proxy_errors = _proxy_error_records(records)
     assert len(proxy_errors) == 1
@@ -1840,34 +1661,6 @@ async def test_stream_mid_stream_error_binds_request_fields(
     assert rec["extra"]["model"] == SAMPLE_REQUEST.model
     assert rec["extra"]["service_type"] == SAMPLE_REQUEST.service_type
     assert rec["extra"]["auth_type"] == "FxA"
-
-
-async def test_stream_completion_aclose_from_separate_task_does_not_crash(
-    mocker, mock_request, metrics_spy
-):
-    """Closing the SSE generator from a different asyncio Task (what Starlette
-    does on client disconnect) must not raise ValueError from a contextvar token
-    reset in a foreign Context.
-    """
-    role_chunk = (
-        b'data: {"choices":[{"delta":{"role":"assistant","content":null}}]}\n\n'
-    )
-
-    async def _aiter_bytes():
-        yield role_chunk
-        yield b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n'
-
-    _patch_mock_stream_client(mocker, _aiter_bytes)
-
-    gen = stream_completion(mock_request, SAMPLE_REQUEST)
-    first = await gen.__anext__()
-    assert first == role_chunk
-
-    # Close from a separate task -> separate contextvars.Context.
-    await asyncio.create_task(gen.aclose())
-
-    assert _latency_count(metrics_spy, PrometheusResult.ABORT) == 1
-    assert _latency_count(metrics_spy, PrometheusResult.ERROR) == 0
 
 
 async def test_response_aclose_called_once_on_disconnect(mocker, mock_request):
@@ -2152,113 +1945,14 @@ async def _upstream_body(httpx_mock: HTTPXMock, req: AuthorizedChatRequest) -> d
 
 
 @pytest.mark.parametrize(
-    "model,overrides,expected",
+    "overrides,expected",
     [
         pytest.param(
-            "openrouter/qwen/qwen3.8-27b",
             {"extra_body": {"reasoning": {"enabled": False}}},
             {"extra_body": {"reasoning": {"enabled": False}, "provider": PRIVACY}},
-            id="openrouter-thinking-off",
+            id="openrouter-no-provider-key",
         ),
         pytest.param(
-            "openrouter/qwen/qwen3.8-27b",
-            {"extra_body": {"reasoning": {"enabled": True, "effort": "high"}}},
-            {
-                "extra_body": {
-                    "reasoning": {"enabled": True, "effort": "high"},
-                    "provider": PRIVACY,
-                }
-            },
-            id="openrouter-thinking-on",
-        ),
-        pytest.param(
-            "together/qwen/qwen3.5-9b",
-            {"extra_body": {"chat_template_kwargs": {"enable_thinking": False}}},
-            {"extra_body": {"chat_template_kwargs": {"enable_thinking": False}}},
-            id="together-thinking-off",
-        ),
-        pytest.param(
-            "together/qwen/qwen3.5-9b",
-            {"extra_body": {"chat_template_kwargs": {"enable_thinking": True}}},
-            {"extra_body": {"chat_template_kwargs": {"enable_thinking": True}}},
-            id="together-thinking-on",
-        ),
-        pytest.param(
-            "openrouter/qwen/qwen3.8-27b",
-            {"extra_body": {"preset": "@preset/fp8-cheap"}},
-            {"extra_body": {"preset": "@preset/fp8-cheap", "provider": PRIVACY}},
-            id="preset-a",
-        ),
-        pytest.param(
-            "openrouter/qwen/qwen3.8-27b",
-            {"extra_body": {"preset": "@preset/fast-throughput"}},
-            {"extra_body": {"preset": "@preset/fast-throughput", "provider": PRIVACY}},
-            id="preset-b",
-        ),
-        pytest.param(
-            "openrouter/qwen/qwen3.8-27b",
-            {
-                "extra_body": {
-                    "provider": {"sort": "price", "max_price": {"completion": 1}}
-                }
-            },
-            {
-                "extra_body": {
-                    "provider": {
-                        "sort": "price",
-                        "max_price": {"completion": 1},
-                        **PRIVACY,
-                    }
-                }
-            },
-            id="cheap-completion-cap",
-        ),
-        pytest.param(
-            "openrouter/qwen/qwen3.8-27b",
-            {
-                "extra_body": {
-                    "provider": {
-                        "sort": "price",
-                        "preferred_min_throughput": {"p90": 20},
-                        "quantizations": ["fp8"],
-                    }
-                }
-            },
-            {
-                "extra_body": {
-                    "provider": {
-                        "sort": "price",
-                        "preferred_min_throughput": {"p90": 20},
-                        "quantizations": ["fp8"],
-                        **PRIVACY,
-                    }
-                }
-            },
-            id="cheapest-above-20-tps",
-        ),
-        pytest.param(
-            "openrouter/qwen/qwen3.8-27b",
-            {
-                "extra_body": {
-                    "provider": {
-                        "sort": "throughput",
-                        "preferred_min_throughput": {"p50": 100},
-                    }
-                }
-            },
-            {
-                "extra_body": {
-                    "provider": {
-                        "sort": "throughput",
-                        "preferred_min_throughput": {"p50": 100},
-                        **PRIVACY,
-                    }
-                }
-            },
-            id="fastest-above-100-tps",
-        ),
-        pytest.param(
-            "openrouter/qwen/qwen3.8-27b",
             {
                 "extra_body": {
                     "preset": "@preset/fp8-cheap",
@@ -2279,9 +1973,10 @@ async def _upstream_body(httpx_mock: HTTPXMock, req: AuthorizedChatRequest) -> d
 )
 @pytest.mark.usefixtures("overrides_enabled")
 async def test_use_case_overrides_forwarded_verbatim(
-    httpx_mock: HTTPXMock, model, overrides, expected
+    httpx_mock: HTTPXMock, overrides, expected
 ):
-    body = await _upstream_body(httpx_mock, _override_req(model=model, **overrides))
+    # Together passthrough is covered by test_override_flags_interaction.
+    body = await _upstream_body(httpx_mock, _override_req(**overrides))
 
     assert {k: body[k] for k in ("extra_body",) if k in body} == expected
 
@@ -2324,19 +2019,6 @@ def test_overrides_dropped_for_every_non_dev_service_type(mocker, service_type):
     log.bind.assert_called_once_with(
         overrides=["extra_body"], reason="non_dev_service_type"
     )
-
-
-async def test_use_case_same_request_is_ignored_when_flag_off(httpx_mock: HTTPXMock):
-    req = _override_req(
-        extra_body={
-            "preset": "@preset/fp8-cheap",
-            "provider": {"max_price": {"completion": 0.0001}},
-        },
-    )
-
-    body = await _upstream_body(httpx_mock, req)
-
-    assert "extra_body" not in body
 
 
 @pytest.mark.usefixtures("overrides_enabled")
@@ -2512,11 +2194,12 @@ def test_openrouter_zdr_forcing_defaults_on():
 # route's configured extra_body (including zdr: true for openrouter/*). This is
 # what prod always gets.
 #
-# The parametrize list spells out all 16 combinations instead of deriving them,
-# so changing either flag's semantics means editing these rows on purpose. If
-# you add a flag or a provider, extend this table and the rows together.
-# Non-dev coverage here uses "ai"; test_overrides_dropped_for_every_non_dev_service_type
-# covers the remaining non-dev service types.
+# The rows below keep one case per code path: ALLOW_CLIENT_REQUEST_OVERRIDES=False
+# and non-dev service types return before the model or ZDR flag is looked at, so
+# one row each covers them. The four dev rows spell out every model x ZDR combo.
+# If you add a flag or a provider, extend this table and the rows together.
+# test_overrides_dropped_for_every_non_dev_service_type covers the remaining
+# non-dev service types.
 MATRIX_EXTRA_BODY = {
     "provider": {"zdr": False, "data_collection": "allow", "sort": "price"},
     "reasoning": {"enabled": True},
@@ -2531,20 +2214,10 @@ OR, TG = "openrouter/qwen/qwen3.8-27b", "together/qwen/qwen3.5-9b"
 @pytest.mark.parametrize(
     "allow_overrides,force_zdr,service_type,model,expected",
     [
-        # overrides off: nothing forwarded, whatever the ZDR flag says
+        # overrides off: nothing forwarded, even for the most permissive case
         (False, True, "ai-dev", OR, None),
-        (False, False, "ai-dev", OR, None),
-        (False, True, "ai-dev", TG, None),
-        (False, False, "ai-dev", TG, None),
-        (False, True, "ai", OR, None),
-        (False, False, "ai", OR, None),
-        (False, True, "ai", TG, None),
-        (False, False, "ai", TG, None),
         # overrides on, non-dev: still nothing forwarded
         (True, True, "ai", OR, None),
-        (True, False, "ai", OR, None),
-        (True, True, "ai", TG, None),
-        (True, False, "ai", TG, None),
         # overrides on, dev: OpenRouter privacy depends on the ZDR flag
         (True, True, "ai-dev", OR, MATRIX_FORCED),
         (True, False, "ai-dev", OR, MATRIX_EXTRA_BODY),

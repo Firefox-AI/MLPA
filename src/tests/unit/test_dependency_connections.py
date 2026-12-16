@@ -21,14 +21,6 @@ from mlpa.core.services.redis_service import RedisService
 
 
 @pytest.mark.parametrize(
-    "db,dependency",
-    [
-        (env.LITELLM_DB_NAME, f"db_{env.LITELLM_DB_NAME}"),
-        (env.APP_ATTEST_DB_NAME, f"db_{env.APP_ATTEST_DB_NAME}"),
-        ("arbitrary-db-name", "db_arbitrary-db-name"),
-    ],
-)
-@pytest.mark.parametrize(
     "error,outcome",
     [
         (None, "success"),
@@ -37,15 +29,13 @@ from mlpa.core.services.redis_service import RedisService
         (asyncio.CancelledError(), None),
     ],
 )
-async def test_pg_physical_connection(
-    metrics_spy, mocker, db, dependency, error, outcome
-):
+async def test_pg_physical_connection(metrics_spy, mocker, error, outcome):
     conn = MagicMock()
     connect = mocker.patch(
         "mlpa.core.services.metrics.asyncpg.connect",
         new=AsyncMock(return_value=conn, side_effect=error),
     )
-    service = PGService(db)
+    service = PGService(env.LITELLM_DB_NAME)
     if error:
         with pytest.raises(type(error)):
             await service.metrics.connect("dsn", timeout=1)
@@ -56,7 +46,7 @@ async def test_pg_physical_connection(
     for candidate in ("success", "failure", "timeout"):
         assert metrics_spy.value(
             "dep_connections_total",
-            dependency=dependency,
+            dependency=f"db_{env.LITELLM_DB_NAME}",
             stage="connection",
             outcome=candidate,
         ) == int(candidate == outcome)
@@ -119,6 +109,7 @@ async def test_pg_pool_start_outcomes(metrics_spy, mocker, error, outcome):
             "lock",
         ),
         (asyncpg.QueryCanceledError("canceling statement due to user request"), None),
+        (asyncpg.UniqueViolationError("duplicate key"), None),
         (asyncio.CancelledError(), None),
         (OSError(), None),
         (None, None),
@@ -320,28 +311,6 @@ async def test_redis_retry_counts_each_attempt(metrics_spy, mocker):
         == 0
     )
     await client.aclose()
-
-
-def test_postgres_expected_constraint_error_is_an_execution_failure(metrics_spy):
-    PGService(env.APP_ATTEST_DB_NAME).metrics.record_query(
-        SimpleNamespace(exception=asyncpg.UniqueViolationError("duplicate key"))
-    )
-    assert (
-        metrics_spy.value(
-            "dep_operations_total",
-            dependency=f"db_{env.APP_ATTEST_DB_NAME}",
-            outcome="failure",
-        )
-        == 1
-    )
-    assert (
-        metrics_spy.value(
-            "dep_operations_total",
-            dependency=f"db_{env.LITELLM_DB_NAME}",
-            outcome="failure",
-        )
-        == 0
-    )
 
 
 async def test_redis_service_uses_instrumented_pool(metrics_spy, mocker):

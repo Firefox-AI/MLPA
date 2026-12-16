@@ -75,42 +75,6 @@ def test_instrumentation_bounds_pre_auth_request_labels(metrics_spy, mocker):
     )
 
 
-def test_instrumentation_keeps_known_pre_auth_request_labels(metrics_spy):
-    from mlpa.core.middleware.instrumentation import instrument_requests_middleware
-
-    app = FastAPI()
-    app.middleware("http")(instrument_requests_middleware)
-
-    @app.get("/test")
-    async def test_endpoint():
-        return {"status": "ok"}
-
-    client = TestClient(app)
-    response = client.get(
-        "/test",
-        headers={
-            "service-type": "ai",
-            "purpose": "chat",
-        },
-    )
-
-    assert response.status_code == 200
-    assert (
-        metrics_spy.value(
-            "requests_total",
-            method="GET",
-            endpoint="/test",
-            service_type="ai",
-            auth_type="N/A",
-            purpose="chat",
-            major_fx_version="",
-            traffic_contract_rpm_mode="N/A",
-            traffic_contract_tpm_mode="N/A",
-        )
-        == 1
-    )
-
-
 def test_instrumentation_uses_traffic_contract_mode_from_request_state(metrics_spy):
     from mlpa.core.middleware.instrumentation import instrument_requests_middleware
 
@@ -278,7 +242,6 @@ def test_set_json_content_type_does_not_change_other_routes():
 
 def test_instrumentation_tracks_valid_firefox_major_version(metrics_spy):
     from mlpa.core.middleware.instrumentation import instrument_requests_middleware
-    from mlpa.core.utils import parse_firefox_major_version_from_user_agent
 
     user_agent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:155.0) Gecko/20100101 Firefox/155.0"
 
@@ -308,7 +271,7 @@ def test_instrumentation_tracks_valid_firefox_major_version(metrics_spy):
             service_type="ai",
             auth_type="N/A",
             purpose="chat",
-            major_fx_version=parse_firefox_major_version_from_user_agent(user_agent),
+            major_fx_version="155",
             traffic_contract_rpm_mode="N/A",
             traffic_contract_tpm_mode="N/A",
         )

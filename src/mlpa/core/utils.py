@@ -18,6 +18,7 @@ from mlpa.core.config import (
     GUEST_CAPACITY_ID,
     LITELLM_MASTER_AUTH_HEADERS,
     capacity_id_for_service_type,
+    capacity_settings,
     env,
 )
 from mlpa.core.consts.country_codes import COUNTRY_CODES
@@ -197,6 +198,17 @@ def clamp_request_method(method: str) -> str:
     return normalized if normalized in KNOWN_HTTP_METHODS else "INVALID"
 
 
+def capacity_full(capacity_id: int) -> HTTPException:
+    return HTTPException(
+        status_code=403,
+        detail={
+            "error": ERROR_CODE_MAX_GUESTS_REACHED
+            if capacity_id == GUEST_CAPACITY_ID
+            else ERROR_CODE_MAX_USERS_REACHED
+        },
+    )
+
+
 async def get_or_create_user(user_id: str):
     """Returns user info from LiteLLM, creating the user if they don't exist.
     Args:
@@ -222,21 +234,24 @@ async def get_or_create_user(user_id: str):
         if db_user is None:
             # Enforce user or guest capacity with DB-backed admission control.
             if capacity_id is not None:
-                (
-                    admitted,
-                    newly_claimed,
-                ) = await app_attest_pg.admit_managed_base_identity(
-                    base_identity=base_identity, capacity_id=capacity_id
-                )
-                if not admitted:
-                    raise HTTPException(
-                        status_code=403,
-                        detail={
-                            "error": ERROR_CODE_MAX_GUESTS_REACHED
-                            if capacity_id == GUEST_CAPACITY_ID
-                            else ERROR_CODE_MAX_USERS_REACHED
-                        },
+                try:
+                    (
+                        admitted,
+                        newly_claimed,
+                    ) = await app_attest_pg.admit_managed_base_identity(
+                        base_identity=base_identity, capacity_id=capacity_id
                     )
+                except Exception as e:
+                    # Fail open while the cap is off: claims are only kept so
+                    # the count is right once it's on. The next request's
+                    # mark_active claims the slot.
+                    enforced, _max, _types = capacity_settings(capacity_id)
+                    if enforced:
+                        raise
+                    logger.warning(f"Capacity admit failed for {base_identity}: {e!r}")
+                    admitted, newly_claimed = True, False
+                if not admitted:
+                    raise capacity_full(capacity_id)
                 if newly_claimed:
                     claimed_capacity_id = capacity_id
 
@@ -265,6 +280,10 @@ async def get_or_create_user(user_id: str):
                 metrics.users_created_total.labels(service_type=service_type).inc()
             return [created_user, True]
 
+        if capacity_id is not None and not await app_attest_pg.mark_active(
+            base_identity, capacity_id
+        ):
+            raise capacity_full(capacity_id)
         return [db_user, False]
     except HTTPException:
         raise
@@ -346,16 +365,20 @@ def is_context_window_error(error_text: str) -> bool:
 
 _INVALID_ARGUMENT_STATUS_RE = re.compile(r'"status"\s*:\s*"invalid_argument"')
 
+_INVALID_MODEL_NAME_INDICATORS = (
+    # LiteLLM "Invalid model name passed in model=..." and
+    # litellm-gateway "Invalid model name: <model>"
+    "invalid model name",
+    # LiteLLM router, model not in its list
+    "there are no healthy deployments for this model",
+)
+
 
 def is_invalid_model_name_error(error_text: str) -> bool:
     if not error_text:
         return False
     text = error_text.lower()
-    # The second one is LiteLLM's router message for a model not in its list.
-    return (
-        "invalid model name passed in" in text
-        or "there are no healthy deployments for this model" in text
-    )
+    return any(ind in text for ind in _INVALID_MODEL_NAME_INDICATORS)
 
 
 def is_invalid_request_error(error_text: str) -> bool:

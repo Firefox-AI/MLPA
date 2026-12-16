@@ -21,7 +21,7 @@ from tests.bench.fakes import (
     AppAttestDevice,
     play_access_token,
 )
-from tests.bench.harness import run_async
+from tests.bench.harness import require, run_async
 
 OPS = 20
 BODY = b'{"model":"mock","messages":[{"role":"user","content":"hello"}]}'
@@ -51,10 +51,7 @@ def _verify_guest_token(authorization):
 
 
 def _guest_header():
-    # Imported here: bench_compare.py runs this file on main too, where the
-    # guest module may not exist yet. Only this case fails there, not the file.
-    from mlpa.core.routers.guest.guest import issue_guest_token
-
+    issue_guest_token = require("mlpa.core.routers.guest.guest", "issue_guest_token")
     return f"Bearer {issue_guest_token()}"
 
 

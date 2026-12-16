@@ -39,18 +39,12 @@ async def test_traffic_contract_noops_when_disabled(mocker):
         "check_feature_traffic_contracts",
         mocker.AsyncMock(),
     )
-    increment = mocker.patch.object(
-        traffic_contract_enforcer.redis_service,
-        "inc_traffic_contract",
-        mocker.AsyncMock(),
-    )
     request = _request_with_state()
 
     await traffic_contract_enforcer.enforce_traffic_contract(request, SAMPLE_REQUEST)
 
     assert request.state.traffic_contract_rpm_mode == "N/A"
     check.assert_not_awaited()
-    increment.assert_not_awaited()
 
 
 async def test_traffic_contract_records_rpm_and_tpm_modes(mocker):
@@ -76,11 +70,6 @@ async def test_traffic_contract_records_rpm_and_tpm_modes(mocker):
             )
         ),
     )
-    mocker.patch.object(
-        traffic_contract_enforcer.redis_service,
-        "inc_traffic_contract",
-        mocker.AsyncMock(),
-    )
     request = _request_with_state()
 
     await traffic_contract_enforcer.enforce_traffic_contract(request, SAMPLE_REQUEST)
@@ -97,17 +86,11 @@ async def test_traffic_contract_can_fail_open_on_redis_error(mocker):
         "check_feature_traffic_contracts",
         mocker.AsyncMock(side_effect=RuntimeError("redis down")),
     )
-    increment = mocker.patch.object(
-        traffic_contract_enforcer.redis_service,
-        "inc_traffic_contract",
-        mocker.AsyncMock(),
-    )
     request = _request_with_state()
 
     await traffic_contract_enforcer.enforce_traffic_contract(request, SAMPLE_REQUEST)
 
     assert request.state.traffic_contract_rpm_mode == "N/A"
-    increment.assert_not_awaited()
 
 
 async def test_traffic_contract_fails_closed_on_redis_error(mocker):

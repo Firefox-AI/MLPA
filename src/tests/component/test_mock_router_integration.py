@@ -14,13 +14,11 @@ from mlpa.core.routers.mock.scenarios import MOCK_ERRORS
 from mlpa.core.utils import GENERIC_UPSTREAM_ERROR
 from tests.consts import (
     MOCK_CHAT_RESPONSE,
-    MOCK_FXA_USER_DATA,
     MOCK_JWKS_RESPONSE,
     MOCK_MODEL_NAME,
     MOCK_STREAMING_CHUNKS,
     SAMPLE_CHAT_REQUEST,
     TEST_FXA_TOKEN,
-    TEST_USER_ID,
 )
 
 sample_chat_request = SAMPLE_CHAT_REQUEST.model_dump(exclude_unset=True)
@@ -122,56 +120,42 @@ class TestMockRouterIntegration:
 
     def test_mock_chat_completions_no_auth_success(self, mocked_client_integration):
         """Test successful request to /mock/chat/completions_no_auth endpoint."""
-        with patch("mlpa.core.routers.mock.mock.fxa_client") as mock_fxa_client:
-            mock_api_client = MagicMock()
-            mock_api_client.get.return_value = MOCK_JWKS_RESPONSE
-            mock_fxa_client.apiclient = mock_api_client
+        response = mocked_client_integration.post(
+            "/mock/chat/completions_no_auth",
+            headers={
+                "authorization": f"Bearer {TEST_FXA_TOKEN}",
+                "service-type": "ai",
+                "purpose": "chat",
+            },
+            json=sample_chat_request,
+        )
 
-            mock_fxa_client._verify_jwt_token.return_value = MOCK_FXA_USER_DATA
-
-            response = mocked_client_integration.post(
-                "/mock/chat/completions_no_auth",
-                headers={
-                    "authorization": f"Bearer {TEST_FXA_TOKEN}",
-                    "service-type": "ai",
-                    "purpose": "chat",
-                },
-                json=sample_chat_request,
-            )
-
-            assert response.status_code == 200
-            response_data = response.json()
-            assert (
-                response_data["choices"][0]["message"]["content"]
-                == "mock completion response"
-            )
-            assert response_data["model"] == MOCK_MODEL_NAME
-            assert response_data["usage"]["prompt_tokens"] == 10
-            assert response_data["usage"]["completion_tokens"] == 5
-            assert response_data["usage"]["total_tokens"] == 15
+        assert response.status_code == 200
+        response_data = response.json()
+        assert (
+            response_data["choices"][0]["message"]["content"]
+            == "mock completion response"
+        )
+        assert response_data["model"] == MOCK_MODEL_NAME
+        assert response_data["usage"]["prompt_tokens"] == 10
+        assert response_data["usage"]["completion_tokens"] == 5
+        assert response_data["usage"]["total_tokens"] == 15
 
     def test_mock_chat_completions_no_auth_streaming(self, mocked_client_integration):
         """Test streaming request to /mock/chat/completions_no_auth endpoint."""
-        with patch("mlpa.core.routers.mock.mock.fxa_client") as mock_fxa_client:
-            mock_api_client = MagicMock()
-            mock_api_client.get.return_value = MOCK_JWKS_RESPONSE
-            mock_fxa_client.apiclient = mock_api_client
-
-            mock_fxa_client._verify_jwt_token.return_value = MOCK_FXA_USER_DATA
-
-            response = mocked_client_integration.post(
-                "/mock/chat/completions_no_auth",
-                headers={
-                    "authorization": f"Bearer {TEST_FXA_TOKEN}",
-                    "service-type": "ai",
-                    "purpose": "chat",
-                },
-                json={
-                    "model": MOCK_MODEL_NAME,
-                    "messages": [{"role": "user", "content": "Hello"}],
-                    "stream": True,
-                },
-            )
+        response = mocked_client_integration.post(
+            "/mock/chat/completions_no_auth",
+            headers={
+                "authorization": f"Bearer {TEST_FXA_TOKEN}",
+                "service-type": "ai",
+                "purpose": "chat",
+            },
+            json={
+                "model": MOCK_MODEL_NAME,
+                "messages": [{"role": "user", "content": "Hello"}],
+                "stream": True,
+            },
+        )
 
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("text/event-stream")
@@ -311,35 +295,26 @@ class TestMockRouterIntegration:
             assert response.status_code == 403
             assert "User is blocked" in response.json()["error"]
 
-    def test_mock_chat_completions_latency_simulation(self, mocked_client_integration):
-        """Test that mock endpoints simulate latency correctly."""
+    def test_mock_chat_completions_latency_simulation(
+        self, mocked_client_integration, monkeypatch
+    ):
+        """Test that mock endpoints wait MOCK_TTFT_MS before answering."""
         import time
 
-        with patch("mlpa.core.routers.mock.mock.fxa_client") as mock_fxa_client:
-            mock_api_client = MagicMock()
-            mock_api_client.get.return_value = MOCK_JWKS_RESPONSE
-            mock_fxa_client.apiclient = mock_api_client
+        # Above the 200ms default, so passing proves the setting is read.
+        monkeypatch.setattr(env, "MOCK_TTFT_MS", 300)
+        start_time = time.time()
+        response = mocked_client_integration.post(
+            "/mock/chat/completions_no_auth",
+            headers={"authorization": f"Bearer {TEST_FXA_TOKEN}"},
+            json={
+                "model": MOCK_MODEL_NAME,
+                "messages": [{"role": "user", "content": "Hello"}],
+            },
+        )
 
-            mock_fxa_client._verify_jwt_token.return_value = {
-                "user": TEST_USER_ID,
-                "client_id": "test-client-id",
-                "scope": ["profile:uid"],
-            }
-
-            with patch.dict("os.environ", {"MOCK_LATENCY_MS": "100"}):
-                start_time = time.time()
-                response = mocked_client_integration.post(
-                    "/mock/chat/completions_no_auth",
-                    headers={"authorization": f"Bearer {TEST_FXA_TOKEN}"},
-                    json={
-                        "model": MOCK_MODEL_NAME,
-                        "messages": [{"role": "user", "content": "Hello"}],
-                    },
-                )
-                end_time = time.time()
-
-                assert response.status_code == 200
-                assert (end_time - start_time) >= 0.1
+        assert response.status_code == 200
+        assert (time.time() - start_time) >= 0.3
 
 
 MOCK_ERROR_HEADERS = {

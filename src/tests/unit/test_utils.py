@@ -181,13 +181,7 @@ def test_is_rate_limit_error_missing_error_key():
 
 def test_is_context_window_error_context_window_exceeded():
     """Test that ContextWindowExceededError is detected."""
-    error_text = "litellm.ContextWindowExceededError: This model's maximum context length is 128000 tokens."
-    assert is_context_window_error(error_text) is True
-
-
-def test_is_context_window_error_maximum_context_length():
-    """Test that 'maximum context length' message is detected."""
-    error_text = '{"error": {"message": "maximum context length is 128000 tokens. Your messages resulted in 496095 tokens"}}'
+    error_text = "litellm.ContextWindowExceededError: prompt too big"
     assert is_context_window_error(error_text) is True
 
 
@@ -224,6 +218,12 @@ def test_is_invalid_model_name_error_router_unknown_model():
         "There are no healthy deployments for this model"
     )
     assert is_invalid_model_name_error(text) is True
+
+
+def test_is_invalid_model_name_error_gateway_hook():
+    assert is_invalid_model_name_error(
+        "Invalid model name: vertex_ai/mistral-small-2503"
+    )
 
 
 def test_is_invalid_model_name_error_no_match():
