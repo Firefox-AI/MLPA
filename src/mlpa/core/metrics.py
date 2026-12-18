@@ -10,6 +10,7 @@ from mlpa.core.classes import (
 from mlpa.core.config import (
     ERROR_CODE_MAX_GUESTS_REACHED,
     ERROR_CODE_MAX_USERS_REACHED,
+    env,
 )
 from mlpa.core.prometheus_metrics import (
     AvailabilityReason,
@@ -42,6 +43,10 @@ SEARCH_ENDPOINT = "/v1/search"
 CHAT_COMPLETIONS_ENDPOINT = "/v1/chat/completions"
 
 
+def _shadow_label() -> str:
+    return "true" if env.SHADOW_MODE else "false"
+
+
 def _chat_labels(
     req: AuthorizedChatRequest, *, bounded_model: bool = False
 ) -> dict[str, str]:
@@ -49,6 +54,7 @@ def _chat_labels(
         "model": clamp_model(req.model) if bounded_model else req.model,
         "service_type": clamp_service_type(req.service_type),
         "purpose": clamp_purpose(req.purpose),
+        "shadow_resource": _shadow_label(),
     }
 
 
@@ -57,6 +63,7 @@ def _search_labels(req: AuthorizedSearchRequest) -> dict[str, str]:
         "model": SEARCH_MODEL,
         "service_type": clamp_service_type(req.service_type),
         "purpose": clamp_purpose(req.purpose),
+        "shadow_resource": _shadow_label(),
     }
 
 

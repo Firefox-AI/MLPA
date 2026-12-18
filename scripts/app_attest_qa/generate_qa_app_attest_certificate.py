@@ -38,8 +38,8 @@ def generate_key_id_from_ec_public_key(
     )
     # Hash the uncompressed public key to create key_id
     key_id_bytes = hashlib.sha256(pubkey_uncompressed).digest()
-    # Base64 encode the raw bytes (not the hex string)
-    key_id_b64 = base64.urlsafe_b64encode(key_id_bytes).decode("utf-8")
+    # Base64 encode the raw bytes
+    key_id_b64 = base64.b64encode(key_id_bytes).decode("utf-8")
     return key_id_bytes, key_id_b64
 
 
@@ -47,9 +47,6 @@ def main():
     QA_CERT_DIR.mkdir(exist_ok=True)
 
     # Create both directory structures that generate() expects
-    # Note: pyattest library has inconsistent paths:
-    # - root_key.pem is written to "pyattest/testutils/fixtures" (correct)
-    # - root_cert.pem is written to "pyatest/testutils/fixtures" (typo)
     correct_fixtures_dir = Path("pyattest/testutils/fixtures")
     typo_fixtures_dir = Path("pyatest/testutils/fixtures")
     correct_fixtures_dir.mkdir(parents=True, exist_ok=True)
@@ -69,15 +66,16 @@ def main():
     else:
         print(f"Warning: {root_key_src} not found after generation")
 
-    # Copy root_cert.pem from typo path to correct path, then to qa_certificates
-    root_cert_src = typo_fixtures_dir / "root_cert.pem"
-    if root_cert_src.exists():
-        # Copy to correct path first
-        root_cert_correct = correct_fixtures_dir / "root_cert.pem"
-        shutil.copy(root_cert_src, root_cert_correct)
-        print(f"Copied root_cert.pem to correct path: {root_cert_correct}")
-
-        # Then copy to qa_certificates
+    # Copy root_cert.pem to qa_certificates
+    root_cert_src = next(
+        (
+            d / "root_cert.pem"
+            for d in (correct_fixtures_dir, typo_fixtures_dir)
+            if (d / "root_cert.pem").exists()
+        ),
+        None,
+    )
+    if root_cert_src is not None:
         root_cert_dst = QA_CERT_DIR / "root_cert.pem"
         shutil.copy(root_cert_src, root_cert_dst)
         print(f"Created: {root_cert_dst}")
