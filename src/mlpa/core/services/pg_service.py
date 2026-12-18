@@ -13,10 +13,17 @@ from mlpa.core.services.metrics import PGMetrics
 class PGService:
     pg: asyncpg.Pool | None
 
-    def __init__(self, db_name: str, statement_timeout_ms: int | None = None):
+    def __init__(
+        self,
+        db_name: str,
+        statement_timeout_ms: int | None = None,
+        base_url: str | None = None,
+        dependency: str | None = None,
+    ):
         self.db_name = db_name
-        self.dependency = f"db_{db_name}"
-        self.db_url = f"{cast(str, env.PG_DB_URL).rstrip('/')}/{db_name}"
+        # Override application label to seperate common labels
+        self.dependency = dependency or f"db_{db_name}"
+        self.db_url = f"{cast(str, base_url or env.PG_DB_URL).rstrip('/')}/{db_name}"
         self.statement_timeout_ms = (
             statement_timeout_ms
             if statement_timeout_ms is not None
@@ -37,7 +44,9 @@ class PGService:
                 "idle_in_transaction_session_timeout": (
                     f"{env.PG_IDLE_IN_TX_TIMEOUT_MS}ms"
                 ),
-                "application_name": f"mlpa:{self.db_name}",
+                # Existing pools keep mlpa:<db_name>; an overridden dependency
+                # (e.g. db_prod_app_attest) shows up as mlpa:prod_app_attest.
+                "application_name": f"mlpa:{self.dependency.removeprefix('db_')}",
             }
             self.pg = await asyncpg.create_pool(
                 self.db_url,

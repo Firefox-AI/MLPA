@@ -1,5 +1,5 @@
 import asyncio
-from typing import Literal
+from typing import Literal, cast
 
 from fastapi import HTTPException
 
@@ -28,11 +28,16 @@ CAPACITY_TOUCH_CACHE_MAX_SIZE = 100_000
 CAPACITY_TOUCH_TIMEOUT_S = 3.0
 CAPACITY_TOUCH_MAX_LOADING = 100
 
+GET_CHALLENGE_SQL = "SELECT challenge, created_at FROM challenges WHERE key_id_b64 = $1"
+GET_KEY_SQL = "SELECT public_key_pem, counter FROM public_keys WHERE key_id_b64 = $1"
+
 
 class AppAttestPGService(PGService):
-    def __init__(self, litellm_pg: LiteLLMPGService):
+    def __init__(self, litellm_pg: LiteLLMPGService, prod_pg: PGService | None = None):
         super().__init__(env.APP_ATTEST_DB_NAME)
         self.litellm_pg = litellm_pg
+        # Read-only pool on the prod App Attest DB, only set with SHADOW_PROD_AUTH.
+        self.prod_pg = prod_pg
         self._capacity_refresh: asyncio.Task | None = None
         self._touch_ttl_s = min(
             CAPACITY_TOUCH_INTERVAL_S, env.MLPA_CAPACITY_ACTIVE_WINDOW_SECONDS // 2
@@ -64,12 +69,25 @@ class AppAttestPGService(PGService):
 
     async def get_challenge(self, key_id_b64: str) -> dict | None:
         try:
-            return await self.pool.fetchrow(
-                "SELECT challenge, created_at FROM challenges WHERE key_id_b64 = $1",
-                key_id_b64,
-            )
+            row = await self.pool.fetchrow(GET_CHALLENGE_SQL, key_id_b64)
         except Exception as e:
             logger.error(f"Error retrieving challenge: {e}")
+            return None
+        if row is None and self.prod_pg is not None:
+            row = await self._copy_from_prod(
+                "challenge",
+                GET_CHALLENGE_SQL,
+                # Keep prod's created_at so expiry matches prod. Never overwrite
+                # a row shadow already has.
+                """
+                INSERT INTO challenges (key_id_b64, challenge, created_at)
+                VALUES ($1, $2, $3)
+                ON CONFLICT (key_id_b64) DO NOTHING
+                """,
+                key_id_b64,
+                ("challenge", "created_at"),
+            )
+        return row
 
     async def delete_challenge(self, key_id_b64: str):
         try:
@@ -101,13 +119,56 @@ class AppAttestPGService(PGService):
 
     async def get_key(self, key_id_b64: str) -> dict | None:
         try:
-            return await self.pool.fetchrow(
-                "SELECT public_key_pem, counter FROM public_keys WHERE key_id_b64 = $1",
-                key_id_b64,
-            )
+            row = await self.pool.fetchrow(GET_KEY_SQL, key_id_b64)
         except Exception as e:
             logger.error(f"Error retrieving key: {e}")
             return None
+        if row is None and self.prod_pg is not None:
+            row = await self._copy_from_prod(
+                "key",
+                GET_KEY_SQL,
+                # Keep prod's counter so update_key_counter keeps working.
+                """
+                INSERT INTO public_keys (key_id_b64, public_key_pem, counter, updated_at)
+                VALUES ($1, $2, $3, NOW())
+                ON CONFLICT (key_id_b64) DO NOTHING
+                """,
+                key_id_b64,
+                ("public_key_pem", "counter"),
+            )
+        return row
+
+    async def _copy_from_prod(
+        self,
+        kind: str,
+        select_sql: str,
+        insert_sql: str,
+        key_id_b64: str,
+        columns: tuple[str, ...],
+    ) -> dict | None:
+        """SHADOW_PROD_AUTH: read a row missing from shadow out of prod and copy
+        it into shadow. Returns the prod row, or None if prod doesn't have it.
+
+        A failed copy still returns the prod row, so the request isn't failed
+        just because the shadow write didn't land (the next lookup retries it).
+        """
+        try:
+            row = await cast(PGService, self.prod_pg).pool.fetchrow(
+                select_sql, key_id_b64
+            )
+        except Exception as e:
+            logger.error(f"Error retrieving {kind} from prod: {e}")
+            return None
+        if row is None:
+            return None
+        try:
+            await self.pool.execute(
+                insert_sql, key_id_b64, *(row[col] for col in columns)
+            )
+            logger.info(f"Copied {kind} from prod into shadow")
+        except Exception as e:
+            logger.error(f"Error copying {kind} from prod into shadow: {e}")
+        return row
 
     async def update_key_counter(self, key_id_b64: str, counter: int):
         try:

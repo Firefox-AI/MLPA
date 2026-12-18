@@ -52,6 +52,16 @@ MOCK_CHAT_RESPONSE = {
     "model": "mock",
 }
 
+MOCK_SEARCH_RESPONSE = {
+    "results": [
+        {
+            "title": "mock search response",
+            "url": "https://example.com",
+            "snippet": "mock search response",
+        }
+    ],
+}
+
 MOCK_STREAMING_CHUNKS = [
     'data: {"choices":[{"delta":{"content":"mock token 1"}}]}\n\n',
     'data: {"choices":[{"delta":{"content":"mock token 2"}}]}\n\n',

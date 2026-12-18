@@ -7,13 +7,21 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from fxa.errors import TrustError
 
-from mlpa.core.auth.authorize import authorize_chat_request
-from mlpa.core.classes import AuthorizedChatRequest, ChatRequest
+from mlpa.core.auth.authorize import authorize_chat_request, authorize_search_request
+from mlpa.core.classes import (
+    AuthorizedChatRequest,
+    AuthorizedSearchRequest,
+    ChatRequest,
+)
 from mlpa.core.config import ERROR_RESPONSES, env
 from mlpa.core.metrics import get_or_create_user_for_inference
 from mlpa.core.routers.mock.errors import mock_upstream_error, raise_mock_error
 from mlpa.core.utils import get_fxa_client, get_or_create_user
-from tests.consts import MOCK_CHAT_RESPONSE, MOCK_STREAMING_CHUNKS
+from tests.consts import (
+    MOCK_CHAT_RESPONSE,
+    MOCK_SEARCH_RESPONSE,
+    MOCK_STREAMING_CHUNKS,
+)
 
 router = APIRouter()
 fxa_client = get_fxa_client()
@@ -115,6 +123,46 @@ async def chat_completion(
         return StreamingResponse(mock_stream(), media_type="text/event-stream")
 
     return MOCK_CHAT_RESPONSE
+
+
+@router.post(
+    "/search",
+    description=(
+        "Mock of `POST /v1/search` with simulated latency. Send "
+        "`x-mlpa-mock-error` to get an error, see Mock errors in the Mock section."
+    ),
+    tags=["Mock"],
+    responses=ERROR_RESPONSES,
+)
+async def search(
+    request: Request,
+    # Declared before auth so HTTP-only scenarios skip it.
+    mock_error: Annotated[str | None, Depends(raise_mock_error)],
+    authorized_search_request: Annotated[
+        AuthorizedSearchRequest, Depends(authorize_search_request)
+    ],
+):
+    user_id = authorized_search_request.user
+    if not user_id:
+        raise HTTPException(
+            status_code=400,
+            detail={"error": "User not found from authorization response."},
+        )
+
+    user, _ = await get_or_create_user_for_inference(
+        request, user_id, authorized_search_request
+    )
+    if user.get("blocked"):
+        raise HTTPException(status_code=403, detail={"error": "User is blocked."})
+
+    await asyncio.sleep(env.MOCK_TTFT_MS / 1000)
+
+    if mock_error:
+        response = await mock_upstream_error(mock_error, False, 0)
+        if response is not None:
+            return response
+
+    return MOCK_SEARCH_RESPONSE
 
 
 # Fake token so mock guest routes never touch the guest cap or guest metrics.

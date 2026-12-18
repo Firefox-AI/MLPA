@@ -144,6 +144,8 @@ def _build_litellm_body(req: AuthorizedChatRequest, *, stream: bool) -> dict:
     _apply_client_overrides(req, body)
     if stream:
         body["stream_options"] = {"include_usage": True}
+    if env.SHADOW_MOCK and "mock_response" not in body:
+        body["mock_response"] = "This is a shadow mocked response!"
     # tags would be litellm-native but spend-by-tag reporting is Enterprise-only
     # and tags are flat strings, harder to query in BQ. JSON metadata is OSS and
     # queryable as a plain key.

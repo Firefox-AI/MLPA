@@ -56,7 +56,12 @@ from mlpa.core.routers.mock import mock_router
 from mlpa.core.routers.play import play_router
 from mlpa.core.routers.user import user_router
 from mlpa.core.search import get_search
-from mlpa.core.services.services import app_attest_pg, litellm_pg, redis_service
+from mlpa.core.services.services import (
+    app_attest_pg,
+    litellm_pg,
+    prod_app_attest_pg,
+    redis_service,
+)
 
 
 @asynccontextmanager
@@ -76,6 +81,9 @@ async def lifespan(app: FastAPI):
         await app_attest_pg.connect()
         app_attest_connected = True
 
+        if prod_app_attest_pg is not None:
+            await prod_app_attest_pg.connect()
+
         if env.ENABLE_TRAFFIC_CONTRACT_ENFORCEMENT or env.PRIVACY_FILTER_ENABLED:
             await redis_service.connect()
             redis_connected = True
@@ -85,6 +93,8 @@ async def lifespan(app: FastAPI):
 
         yield
     finally:
+        if prod_app_attest_pg is not None:
+            await prod_app_attest_pg.disconnect()
         if app_attest_connected:
             await app_attest_pg.disconnect()
         if litellm_connected:
