@@ -68,33 +68,6 @@ class Env(BaseSettings):
     # litellm behavior when a shadow model is enabled
     SHADOW_MODE: bool = False
     SHADOW_MOCK: bool = False
-    # Look up auth rows missing from the shadow DB in the prod DB (read-only)
-    # and copy them into the shadow DB. Requires the SHADOW_PROD_DB_* settings.
-    SHADOW_PROD_AUTH: bool = False
-    SHADOW_PROD_LITELLM_DB_NAME: str = "litellm"
-    SHADOW_PROD_APP_ATTEST_DB_NAME: str = "app_attest"
-    SHADOW_PROD_DB_USERNAME: str | None = None
-    SHADOW_PROD_DB_PASSWORD: str | None = None
-    SHADOW_PROD_DB_HOST: str | None = None
-    SHADOW_PROD_DB_PORT: int = 5432
-
-    @model_validator(mode="after")
-    def _shadow_prod_db_is_set(self):
-        # No defaults on purpose: a misconfigured shadow pod must not silently
-        # fall back to some other database.
-        if self.SHADOW_PROD_AUTH:
-            missing = [
-                name
-                for name in (
-                    "SHADOW_PROD_DB_HOST",
-                    "SHADOW_PROD_DB_USERNAME",
-                    "SHADOW_PROD_DB_PASSWORD",
-                )
-                if not getattr(self, name)
-            ]
-            if missing:
-                raise ValueError(f"SHADOW_PROD_AUTH needs {', '.join(missing)} set")
-        return self
 
     @model_validator(mode="after")
     def _guest_and_user_caps_are_disjoint(self):
@@ -985,15 +958,12 @@ class Env(BaseSettings):
         50  # latency between streaming chunks (50 corresponds to ~20 stream chunks/sec)
     )
     PG_DB_URL: str | None = None
-    SHADOW_PROD_PG_DB_URL: str | None = None
 
     model_config = SettingsConfigDict(env_file=".env")
 
     def __init__(self):
         super().__init__()
         self.PG_DB_URL = f"postgresql://{self.DB_USERNAME}:{self.DB_PASSWORD}@{self.DB_HOST}:{self.DB_PORT}"
-        if self.SHADOW_PROD_AUTH:
-            self.SHADOW_PROD_PG_DB_URL = f"postgresql://{self.SHADOW_PROD_DB_USERNAME}:{self.SHADOW_PROD_DB_PASSWORD}@{self.SHADOW_PROD_DB_HOST}:{self.SHADOW_PROD_DB_PORT}"
 
 
 env = Env()
