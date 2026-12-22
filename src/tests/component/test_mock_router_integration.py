@@ -16,6 +16,7 @@ from tests.consts import (
     MOCK_CHAT_RESPONSE,
     MOCK_JWKS_RESPONSE,
     MOCK_MODEL_NAME,
+    MOCK_SEARCH_RESPONSE,
     MOCK_STREAMING_CHUNKS,
     SAMPLE_CHAT_REQUEST,
     TEST_FXA_TOKEN,
@@ -99,6 +100,56 @@ class TestMockRouterIntegration:
         )
 
         assert response.status_code == 401
+
+    def test_mock_search_success(self, mocked_client_integration):
+        """Test successful request to /mock/search endpoint."""
+        response = mocked_client_integration.post(
+            "/mock/search",
+            headers={
+                "authorization": f"Bearer {TEST_FXA_TOKEN}",
+                "service-type": "search",
+            },
+            json={"query": "browser news", "max_results": 5},
+        )
+
+        assert response.status_code == 200
+        assert response.json() == MOCK_SEARCH_RESPONSE
+
+    def test_mock_search_missing_auth(self, mocked_client_integration):
+        """Test /mock/search endpoint with missing authentication."""
+        response = mocked_client_integration.post(
+            "/mock/search",
+            headers={"service-type": "search"},
+            json={"query": "browser news", "max_results": 5},
+        )
+
+        assert response.status_code == 422
+
+    def test_mock_search_invalid_auth(self, mocked_client_integration):
+        """Test /mock/search endpoint with invalid authentication."""
+        response = mocked_client_integration.post(
+            "/mock/search",
+            headers={
+                "authorization": "Bearer invalid-token",
+                "service-type": "search",
+            },
+            json={"query": "browser news", "max_results": 5},
+        )
+
+        assert response.status_code == 401
+
+    def test_mock_search_invalid_service_type(self, mocked_client_integration):
+        """Test /mock/search endpoint with invalid service type."""
+        response = mocked_client_integration.post(
+            "/mock/search",
+            headers={
+                "authorization": f"Bearer {TEST_FXA_TOKEN}",
+                "service-type": "invalid",
+            },
+            json={"query": "browser news", "max_results": 5},
+        )
+
+        assert response.status_code == 422
 
     def test_mock_chat_completions_invalid_service_type(
         self, mocked_client_integration

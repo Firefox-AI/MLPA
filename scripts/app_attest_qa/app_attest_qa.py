@@ -151,7 +151,7 @@ async def generate_assertion_object(
     """
     # Get current counter from app attest DB for incrementing
     await app_attest_pg.connect()
-    key_id_b64 = base64.urlsafe_b64encode(key_id_bytes).decode("utf-8")
+    key_id_b64 = base64.b64encode(key_id_bytes).decode("utf-8")
     row = await app_attest_pg.get_key(key_id_b64)
     counter = row["counter"] if row else 0
     await app_attest_pg.disconnect()
@@ -407,7 +407,7 @@ def register_device(
     Perform App Attest registration (steps 1 and 2). Only required once per device/user.
     """
     _, key_id_b64, device_private_key = load_key_material(key_id_file)
-    key_id_bytes = base64.urlsafe_b64decode(key_id_b64)
+    key_id_bytes = base64.b64decode(key_id_b64)
     urls = resolve_urls(mlpa_url)
 
     typer.echo("Requesting attestation challenge...")
@@ -442,7 +442,7 @@ def request_completion(
     Request a chat completion (steps 3 and 4). Requires prior successful registration.
     """
     _, key_id_b64, device_private_key = load_key_material(key_id_file)
-    key_id_bytes = base64.urlsafe_b64decode(key_id_b64)
+    key_id_bytes = base64.b64decode(key_id_b64)
     urls = resolve_urls(mlpa_url)
 
     typer.echo("Requesting assertion challenge...")

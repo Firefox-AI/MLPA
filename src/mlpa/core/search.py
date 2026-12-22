@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import time
 from asyncio import CancelledError
 
@@ -10,6 +11,7 @@ from mlpa.core.classes import AuthorizedSearchRequest
 from mlpa.core.config import (
     LITELLM_SEARCH_URL,
     VirtualKeyConfigurationError,
+    env,
     resolve_litellm_virtual_auth_headers,
 )
 from mlpa.core.errors import classify_upstream_error
@@ -28,6 +30,7 @@ from mlpa.core.request_timings import measure
 from mlpa.core.sanitization import sanitize_request_body, sanitize_response_body
 from mlpa.core.services.services import redis_service
 from mlpa.core.utils import raise_and_log
+from tests.consts import MOCK_SEARCH_RESPONSE
 
 
 async def get_search(
@@ -61,6 +64,14 @@ async def _get_search(
         f"Starting a search request using for user {authorized_search_request.user}",
     )
     try:
+        if env.SHADOW_MOCK:
+            # LiteLLM does not support `mock_response` on search
+            # short-circuit here to prevent spend
+            with measure("upstream", request):
+                await asyncio.sleep(env.MOCK_TTFT_MS / 1000)
+            result = PrometheusResult.SUCCESS
+            availability_reason = AvailabilityReason.VALID_RESPONSE
+            return copy.deepcopy(MOCK_SEARCH_RESPONSE)
         client = get_http_client()
         with measure("upstream", request):
             response = await client.post(

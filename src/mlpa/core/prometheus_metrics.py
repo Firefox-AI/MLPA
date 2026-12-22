@@ -403,7 +403,7 @@ def build_metrics(registry: CollectorRegistry = REGISTRY) -> PrometheusMetrics:
         chat_completion_latency=Histogram(
             "mlpa_chat_completion_latency_seconds",
             "Chat completion latency in seconds.",
-            ["result", "model", "service_type", "purpose"],
+            ["result", "model", "service_type", "purpose", "shadow_resource"],
             buckets=BUCKETS_COMPLETION,
             registry=registry,
         ),
@@ -417,45 +417,45 @@ def build_metrics(registry: CollectorRegistry = REGISTRY) -> PrometheusMetrics:
         chat_tokens=Counter(
             "mlpa_chat_tokens",
             "Number of tokens for chat completions.",
-            ["type", "model", "service_type", "purpose"],
+            ["type", "model", "service_type", "purpose", "shadow_resource"],
             registry=registry,
         ),
         chat_tokens_per_request=Histogram(
             "mlpa_chat_tokens_per_request",
             "Distribution of tokens per chat completion request.",
-            ["type", "model", "service_type", "purpose"],
+            ["type", "model", "service_type", "purpose", "shadow_resource"],
             buckets=BUCKETS_TOKENS,
             registry=registry,
         ),
         chat_tool_calls=Counter(
             "mlpa_chat_tool_calls_total",
             "Total number of LLM tool invocations.",
-            ["model", "service_type", "purpose"],
+            ["model", "service_type", "purpose", "shadow_resource"],
             registry=registry,
         ),
         chat_completions_with_tools=Counter(
             "mlpa_chat_completions_with_tools_total",
             "Number of completions that contained at least one tool call.",
-            ["model", "service_type", "purpose"],
+            ["model", "service_type", "purpose", "shadow_resource"],
             registry=registry,
         ),
         chat_tool_calls_per_completion=Histogram(
             "mlpa_chat_tool_calls_per_completion",
             "Distribution of tool calls per completion.",
-            ["model", "service_type", "purpose"],
+            ["model", "service_type", "purpose", "shadow_resource"],
             buckets=BUCKETS_TOOL_CALLS,
             registry=registry,
         ),
         chat_requests_with_tools=Counter(
             "mlpa_chat_requests_with_tools_total",
             "Number of chat requests that included a tools payload.",
-            ["model", "service_type", "purpose"],
+            ["model", "service_type", "purpose", "shadow_resource"],
             registry=registry,
         ),
         chat_request_rejections=Counter(
             "mlpa_chat_request_rejections_total",
             "Number of chat requests rejected due to budget, rate limit, payload size, signup or guest cap, invalid model name, or invalid request body.",
-            ["reason", "model", "service_type", "purpose"],
+            ["reason", "model", "service_type", "purpose", "shadow_resource"],
             registry=registry,
         ),
         chat_completion_latency_by_country=Histogram(
@@ -518,7 +518,7 @@ def build_metrics(registry: CollectorRegistry = REGISTRY) -> PrometheusMetrics:
         search_request_rejections=Counter(
             "mlpa_search_request_rejections_total",
             "Number of search requests rejected due to budget, rate limit, payload size, signup or guest cap, invalid model name, or invalid request body.",
-            ["reason", "model", "service_type", "purpose"],
+            ["reason", "model", "service_type", "purpose", "shadow_resource"],
             registry=registry,
         ),
         privacy_filter_availability=Counter(

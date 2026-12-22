@@ -64,6 +64,11 @@ class Env(BaseSettings):
     # Kill switch for GET /verify/v1/guest
     MLPA_GUEST_ENABLED: bool = False
 
+    # Shadow configurations to modify
+    # litellm behavior when a shadow model is enabled
+    SHADOW_MODE: bool = False
+    SHADOW_MOCK: bool = False
+
     @model_validator(mode="after")
     def _guest_and_user_caps_are_disjoint(self):
         # A service type in both sets would admit one new user into both rows.

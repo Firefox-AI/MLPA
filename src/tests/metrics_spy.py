@@ -85,6 +85,9 @@ class MetricsSpy:
 
     def _sample(self, attr: str, suffix: str, labels: dict[str, str]) -> float:
         metric = getattr(self.metrics, attr)
+        # Tests run with SHADOW_MODE off
+        if "shadow_resource" in metric._labelnames:
+            labels = {"shadow_resource": "false", **labels}
         value = self.registry.get_sample_value(metric._name + suffix, labels or None)
         return value if value is not None else 0.0
 
