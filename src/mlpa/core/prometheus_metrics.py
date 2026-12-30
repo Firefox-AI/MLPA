@@ -154,6 +154,10 @@ BUCKETS_SEARCH = (
     float("inf"),
 )
 BUCKETS_TTFT = (0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 2.5, 5.0, 10.0, float("inf"))
+BUCKETS_TBT = (
+    *(ms / 1000 for ms in range(1, 21)),  # 1 ms steps up to 20 ms
+    *(0.03, 0.05, 0.075, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, float("inf")),
+)
 BUCKETS_TOOL_CALLS = (0, 1, 2, 3, 5, 10, 20, 50, float("inf"))
 BUCKETS_TOKENS = (
     0,
@@ -205,6 +209,7 @@ class PrometheusMetrics:
     # chat completions
     chat_completion_latency: Histogram
     chat_completion_ttft: Histogram
+    chat_completion_tbt: Histogram
     chat_tokens: Counter
     chat_tokens_per_request: Histogram
     chat_tool_calls: Counter
@@ -412,6 +417,13 @@ def build_metrics(registry: CollectorRegistry = REGISTRY) -> PrometheusMetrics:
             "Time to first token for streaming chat completions in seconds.",
             ["model"],
             buckets=BUCKETS_TTFT,
+            registry=registry,
+        ),
+        chat_completion_tbt=Histogram(
+            "mlpa_chat_completion_tbt_seconds",
+            "Time between consecutive token-bearing stream events for streaming chat completions in seconds.",
+            ["model"],
+            buckets=BUCKETS_TBT,
             registry=registry,
         ),
         chat_tokens=Counter(

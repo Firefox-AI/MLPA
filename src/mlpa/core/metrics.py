@@ -193,6 +193,10 @@ def record_ttft(req: AuthorizedChatRequest, elapsed_seconds: float) -> None:
     ).observe(elapsed_seconds)
 
 
+def record_tbt(req: AuthorizedChatRequest, elapsed_seconds: float) -> None:
+    metrics.chat_completion_tbt.labels(model=req.model).observe(elapsed_seconds)
+
+
 def record_search_latency(result: PrometheusResult, elapsed_seconds: float) -> None:
     metrics.search_latency.labels(result=result).observe(elapsed_seconds)
 

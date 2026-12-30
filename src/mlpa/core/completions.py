@@ -27,6 +27,7 @@ from mlpa.core.metrics import (
     record_completion_success,
     record_exa_error,
     record_request_with_tools,
+    record_tbt,
     record_ttft,
 )
 from mlpa.core.prometheus_metrics import (
@@ -158,6 +159,13 @@ def _build_litellm_body(req: AuthorizedChatRequest, *, stream: bool) -> dict:
     return sanitize_request_body(body)
 
 
+def _has_token(delta: dict) -> bool:
+    """Whether a stream delta carries generated output."""
+    return any(
+        delta.get(field) for field in ("content", "reasoning_content", "tool_calls")
+    )
+
+
 async def stream_completion(
     request: Request, authorized_chat_request: AuthorizedChatRequest
 ):
@@ -191,6 +199,7 @@ async def stream_completion(
     result = PrometheusResult.ERROR
     availability_reason = AvailabilityReason.UPSTREAM_ERROR
     is_first_token = True
+    last_token_time: float | None = None
     prompt_tokens = 0
     completion_tokens = 0
     streaming_started = False
@@ -339,6 +348,7 @@ async def stream_completion(
 
                     if not chunk:
                         continue
+                    chunk_time = time.perf_counter()
                     if is_first_token:
                         if upstream_timing.start_time is not None:
                             record_timing(
@@ -372,11 +382,15 @@ async def stream_completion(
                                         log.warning(
                                             f"Missing 'completion_tokens' in usage for model {authorized_chat_request.model}"
                                         )
-                                for tc in (
-                                    data.get("choices", [{}])[0]
-                                    .get("delta", {})
-                                    .get("tool_calls", [])
-                                ):
+                                delta = data.get("choices", [{}])[0].get("delta", {})
+                                if _has_token(delta):
+                                    if last_token_time is not None:
+                                        record_tbt(
+                                            authorized_chat_request,
+                                            chunk_time - last_token_time,
+                                        )
+                                    last_token_time = chunk_time
+                                for tc in delta.get("tool_calls", []):
                                     idx = tc.get("index", len(tool_calls_accum))
                                     if idx not in tool_calls_accum:
                                         tool_calls_accum[idx] = {
