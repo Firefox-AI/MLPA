@@ -701,7 +701,7 @@ class Env(BaseSettings):
             "smart-form-fill",
             "aitab",
             "auto-tab-grouping",
-            "smart-actions"
+            "smart-actions",
         ]
         memories_purposes = ["memory-generation"]
         convo_starters_purposes = ["convo-starters-sidebar"]
