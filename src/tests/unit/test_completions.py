@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import json
+import time
 from typing import Callable
 from unittest.mock import AsyncMock, MagicMock
 
@@ -539,6 +540,56 @@ async def test_stream_completion_success(
         if s.labels.get("fallback_used") == "false"
     }
     assert routed_token_types == {"prompt", "completion"}
+
+
+async def test_stream_completion_records_time_between_events(
+    httpx_mock: HTTPXMock, mock_request, metrics_spy
+):
+    def event(delta: dict) -> bytes:
+        return f"data: {json.dumps({'choices': [{'delta': delta}]})}\n\n".encode()
+
+    def chunks():
+        yield event({"role": "assistant", "content": ""})
+        # First token, start timer
+        yield event({"reasoning_content": "a"})
+        time.sleep(0.03)
+        # Multiple events received in one chunk
+        yield event({"content": "b"}) + event({"content": "c"})
+        time.sleep(0.03)
+        # Tool calls count as tokens
+        yield event({"tool_calls": [{"index": 0, "function": {"name": "f"}}]})
+        time.sleep(0.03)
+        # Timer keeps running after a tool call
+        yield event({"content": "d"})
+        time.sleep(0.03)
+        # Finish event has an empty delta but is still timed
+        yield b'data: {"choices": [{"finish_reason": "stop", "index": 0, "delta": {}}]}\n\n'
+        time.sleep(0.2)
+        # Empty and usage events are not timed
+        yield event({})
+        yield b'data: {"usage": {"prompt_tokens": 1, "completion_tokens": 4}}\n\n'
+        yield b"data: [DONE]\n\n"
+
+    httpx_mock.add_response(
+        method="POST",
+        url=LITELLM_COMPLETIONS_URL,
+        stream=IteratorStream(chunks()),
+        headers=_sample_litellm_response_headers(),
+    )
+
+    async for _ in stream_completion(mock_request, SAMPLE_REQUEST):
+        pass
+
+    labels = {"model": SAMPLE_REQUEST.model}
+    assert (
+        metrics_spy.histogram_count("chat_completion_time_between_events", **labels)
+        == 5
+    )
+    assert (
+        0.12
+        <= metrics_spy.histogram_sum("chat_completion_time_between_events", **labels)
+        < 0.3
+    )
 
 
 async def test_stream_completion_litellm_routing_with_fallback(
