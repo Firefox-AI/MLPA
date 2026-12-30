@@ -76,7 +76,7 @@ def test_service_type_purposes():
         "smart-form-fill",
         "aitab",
         "auto-tab-grouping",
-        "smart-actions"
+        "smart-actions",
     ]
     assert purposes["ai"] == ai_purposes
     assert purposes["memories"] == ["memory-generation"]
