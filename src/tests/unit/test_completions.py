@@ -542,7 +542,7 @@ async def test_stream_completion_success(
     assert routed_token_types == {"prompt", "completion"}
 
 
-async def test_stream_completion_records_time_between_tokens(
+async def test_stream_completion_records_time_between_events(
     httpx_mock: HTTPXMock, mock_request, metrics_spy
 ):
     def event(delta: dict) -> bytes:
@@ -550,7 +550,7 @@ async def test_stream_completion_records_time_between_tokens(
 
     def chunks():
         yield event({"role": "assistant", "content": ""})
-        # First token, start tbt timer
+        # First token, start timer
         yield event({"reasoning_content": "a"})
         time.sleep(0.03)
         # Multiple events received in one chunk
@@ -578,8 +578,15 @@ async def test_stream_completion_records_time_between_tokens(
         pass
 
     labels = {"model": SAMPLE_REQUEST.model}
-    assert metrics_spy.histogram_count("chat_completion_tbt", **labels) == 4
-    assert 0.09 <= metrics_spy.histogram_sum("chat_completion_tbt", **labels) < 0.2
+    assert (
+        metrics_spy.histogram_count("chat_completion_time_between_events", **labels)
+        == 4
+    )
+    assert (
+        0.09
+        <= metrics_spy.histogram_sum("chat_completion_time_between_events", **labels)
+        < 0.2
+    )
 
 
 async def test_stream_completion_litellm_routing_with_fallback(
