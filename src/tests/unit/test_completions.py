@@ -561,8 +561,11 @@ async def test_stream_completion_records_time_between_events(
         time.sleep(0.03)
         # Timer keeps running after a tool call
         yield event({"content": "d"})
+        time.sleep(0.03)
+        # Finish event has an empty delta but is still timed
+        yield b'data: {"choices": [{"finish_reason": "stop", "index": 0, "delta": {}}]}\n\n'
         time.sleep(0.2)
-        # Ending events are not tokens
+        # Empty and usage events are not timed
         yield event({})
         yield b'data: {"usage": {"prompt_tokens": 1, "completion_tokens": 4}}\n\n'
         yield b"data: [DONE]\n\n"
@@ -580,12 +583,12 @@ async def test_stream_completion_records_time_between_events(
     labels = {"model": SAMPLE_REQUEST.model}
     assert (
         metrics_spy.histogram_count("chat_completion_time_between_events", **labels)
-        == 4
+        == 5
     )
     assert (
-        0.09
+        0.12
         <= metrics_spy.histogram_sum("chat_completion_time_between_events", **labels)
-        < 0.2
+        < 0.3
     )
 
 
